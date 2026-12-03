@@ -25,6 +25,7 @@ const Store = {
   aiPresets: [],
   aiCliAgents: [],
   aiMode: 'web',
+  aiScenario: 'standard',
   aiEditMode: false,
   aiWorkspace: { title: '考点智能融合复习讲义', source_label: '', questionCount: 0, questions: [], notes: [], topics: [] },
   activeAiTopicIdx: 0,
@@ -865,11 +866,32 @@ function bindGlobalUIEvents() {
       switchAiMode(modeBtn.dataset.mode);
       return;
     }
+    const scBtn = e.target.closest('.sc-pill[data-scenario]');
+    if (scBtn) {
+      Store.aiScenario = scBtn.dataset.scenario || 'standard';
+      document.querySelectorAll('.sc-pill[data-scenario]').forEach(el => el.classList.toggle('active', el === scBtn));
+      showToast(`已切换话术模板：${scBtn.textContent.trim()}`);
+      return;
+    }
+    const extBtn = e.target.closest('[data-ext-ai]');
+    if (extBtn) {
+      if (!Store.aiWorkspace.questionCount) return showToast('请先在第 ① 步导入或载入题库');
+      const key = extBtn.dataset.extAi || 'qianwen';
+      Store.bridge && Store.bridge.copyAndLaunchExternalAi && Store.bridge.copyAndLaunchExternalAi(key, Store.aiScenario || 'standard', resStr => {
+        const r = JSON.parse(resStr);
+        if (!r.ok) return showToast(r.error || '生成指令失败');
+        const msg = `✓ 已复制全部整理话术（${r.charCount} 字 · ${r.questionCount} 题 · ${r.noteCount} 份笔记），并在浏览器打开【${r.label}】！进去后直接按 Ctrl+V 粘贴，再按 Enter 发送即可${r.hasImages ? '（板书图片可顺手从任务包目录拖入）' : ''}。`;
+        const bar = qs('aiCopyResultBar');
+        if (bar) { bar.textContent = msg; bar.style.display = 'block'; }
+        showToast(`已复制话术并打开 ${r.label}，进去直接按 Ctrl+V + 回车！`);
+      });
+      return;
+    }
     const wbBtn = e.target.closest('[data-workbench]');
     if (wbBtn) {
       if (!Store.aiWorkspace.questionCount) return showToast('请先在第 ① 步导入或载入题库');
-      Store.bridge && Store.bridge.openAiWebWorkbench(wbBtn.dataset.workbench || 'qianwen');
-      showToast('已完成材料预处理，正在打开助手并自动填入输入框（就绪后按 Enter 即可发送）');
+      Store.bridge && Store.bridge.openAiWebWorkbench(wbBtn.dataset.workbench || 'qianwen', Store.aiScenario || 'standard');
+      showToast('已完成材料预处理，正在打开内置助手并自动填入输入框（就绪后按 Enter 即可发送）');
       return;
     }
     const hFmtBtn = e.target.closest('#historyFilterPills .f-pill[data-hfmt]');
@@ -1052,9 +1074,20 @@ function bindGlobalUIEvents() {
         if (n && Store.bridge) Store.bridge.removeAiNote(n.id);
         break;
       }
+      case 'copy-ai-prompt':
+        if (!Store.aiWorkspace.questionCount) return showToast('请先在第 ① 步导入或载入题库');
+        Store.bridge && Store.bridge.copyAiPromptOnly && Store.bridge.copyAiPromptOnly(Store.aiScenario || 'standard', resStr => {
+          const r = JSON.parse(resStr);
+          if (!r.ok) return showToast(r.error || '复制失败');
+          const msg = `✓ 已将全套整理话术与题库摘要复制到剪贴板（共 ${r.charCount} 字 · ${r.questionCount} 题 · ${r.noteCount} 份笔记），切换至千问/豆包按 Ctrl+V + 回车即可发送！`;
+          const bar = qs('aiCopyResultBar');
+          if (bar) { bar.textContent = msg; bar.style.display = 'block'; }
+          showToast('已一键复制全套整理话术到剪贴板！');
+        });
+        break;
       case 'prepare-workbuddy':
         if (!Store.aiWorkspace.questionCount) return showToast('请先载入题库');
-        Store.bridge && Store.bridge.prepareWorkBuddyHandoff(resStr => {
+        Store.bridge && Store.bridge.prepareWorkBuddyHandoff(Store.aiScenario || 'standard', resStr => {
           const r = JSON.parse(resStr);
           if (!r.ok) return showToast(r.error || '生成任务包失败');
           showToast(r.launchedGui ? '已打开 WorkBuddy 与任务包目录' : '已打开任务包目录（指令已复制到剪贴板）');

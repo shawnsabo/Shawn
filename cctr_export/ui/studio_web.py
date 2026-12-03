@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QSize, QThread, QTimer, QUrl, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtNetwork import QNetworkProxy, QNetworkProxyFactory
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript, QWebEngineSettings
@@ -53,6 +53,7 @@ from ..core.formats import (
 )
 from ..plugins import list_registered_plugins
 from ..plugins.ai_knowledge import (
+    PROMPT_SCENARIO_PRESETS,
     PROVIDER_PRESETS,
     WEB_ASSISTANT_PRESETS,
     KnowledgeTopic,
@@ -413,8 +414,25 @@ class _CaptureDecryptWorker(QThread):
             self.done.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
 
 
+class _SingleTabWebEnginePage(QWebEnginePage):
+    """拦截 target=_blank / window.open 弹窗，在同一视图打开新链接，防止课程或作业卡片点不动。"""
+
+    def createWindow(self, _window_type):
+        popup = QWebEnginePage(self.profile(), self)
+
+        def _forward(url: QUrl):
+            u_str = url.toString()
+            if u_str and not u_str.startswith(("about:blank", "javascript:")):
+                self.setUrl(url)
+                QTimer.singleShot(0, popup.deleteLater)
+
+        popup.urlChanged.connect(_forward)
+        QTimer.singleShot(4000, popup.deleteLater)
+        return popup
+
+
 class PlatformBrowserDialog(QDialog):
-    """内置多平台登录与作业捕获浏览器（持久化 Cookie，支持学习通 font-cxsecret 与雨课堂字体还原）。"""
+    """内置多平台登录与作业捕获浏览器（持久化 Cookie，支持学习通 / 雨课堂 / 智慧树 / MOOC）。"""
 
     _CHROME_UA = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -423,7 +441,7 @@ class PlatformBrowserDialog(QDialog):
 
     def __init__(self, parent=None, initial_key: str = "chaoxing"):
         super().__init__(parent)
-        self.setWindowTitle("CCTR Atelier · 网页登录与题库捕获（学习通 / 雨课堂）")
+        self.setWindowTitle("CCTR Atelier · 网页登录与题库捕获（学习通 / 雨课堂 / 智慧树 / MOOC）")
         self.resize(1180, 800)
         self.captured_practices: list[dict] = []
         self._workers: list[QThread] = []
@@ -545,7 +563,7 @@ class PlatformBrowserDialog(QDialog):
         hook.setRunsOnSubFrames(True)
         self._profile.scripts().insert(hook)
 
-        self._page = QWebEnginePage(self._profile, self)
+        self._page = _SingleTabWebEnginePage(self._profile, self)
         self._web = QWebEngineView(self)
         self._web.setPage(self._page)
         s = self._web.settings()
@@ -853,7 +871,7 @@ _AUTO_PREPARE_CHAT_JS = r"""(function(promptText, attachments, forceOverwrite) {
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
     const r = el.getBoundingClientRect();
-    return r.width >= 180 && r.height >= 24 && (el.offsetParent !== null || style.position === 'fixed' || style.position === 'sticky');
+    return r.width >= 140 && r.height >= 16 && (el.offsetParent !== null || style.position === 'fixed' || style.position === 'sticky');
   }
   function isNoiseInput(el) {
     const tag = (el.tagName || '').toUpperCase();
@@ -893,25 +911,18 @@ _AUTO_PREPARE_CHAT_JS = r"""(function(promptText, attachments, forceOverwrite) {
   }
 
   let attachedCount = 0;
-  function tryAttachFiles() {
+  function tryAttachFiles(composerEl) {
     if (!Array.isArray(attachments) || !attachments.length) return 0;
     const sig = attachments.map(a => a.name + ':' + (a.b64 || '').length).join('|');
     if (!forceOverwrite && window.__cctrAttachedSig === sig) return 0;
     const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    if (!fileInputs.length) return 0;
     const hasImages = attachments.some(a => (a.mime || '').startsWith('image/'));
-    const picked = fileInputs.sort((a, b) => {
-      const sa = ((a.accept || '').includes('image') || a.multiple ? 2 : 0) + (a.disabled ? -5 : 0);
-      const sb = ((b.accept || '').includes('image') || b.multiple ? 2 : 0) + (b.disabled ? -5 : 0);
-      return sb - sa;
-    })[0];
-    if (!picked || picked.disabled) return 0;
-    try {
+    function buildDt(acceptStr, allowMultiple) {
       const dt = new DataTransfer();
       let added = 0;
       for (const att of attachments) {
         if (!att || !att.b64 || !att.name) continue;
-        if (hasImages && picked.accept && /image\//i.test(picked.accept) && !/\*|markdown|\.md/i.test(picked.accept) && !(att.mime || '').startsWith('image/')) {
+        if (hasImages && acceptStr && /image\//i.test(acceptStr) && !/\*|markdown|\.md/i.test(acceptStr) && !(att.mime || '').startsWith('image/')) {
           continue;
         }
         const bin = atob(att.b64);
@@ -919,21 +930,46 @@ _AUTO_PREPARE_CHAT_JS = r"""(function(promptText, attachments, forceOverwrite) {
         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
         dt.items.add(new File([u8], att.name, {type: att.mime || 'application/octet-stream'}));
         added += 1;
-        if (!picked.multiple && added >= 1) break;
+        if (!allowMultiple && added >= 1) break;
       }
-      if (!dt.files.length) return 0;
-      picked.files = dt.files;
-      picked.dispatchEvent(new Event('input', {bubbles: true}));
-      picked.dispatchEvent(new Event('change', {bubbles: true}));
-      window.__cctrAttachedSig = sig;
-      return dt.files.length;
-    } catch (_e) {
-      return 0;
+      return dt;
     }
+    if (fileInputs.length) {
+      const picked = fileInputs.sort((a, b) => {
+        const sa = ((a.accept || '').includes('image') || a.multiple ? 2 : 0) + (a.disabled ? -5 : 0);
+        const sb = ((b.accept || '').includes('image') || b.multiple ? 2 : 0) + (b.disabled ? -5 : 0);
+        return sb - sa;
+      })[0];
+      if (picked && !picked.disabled) {
+        try {
+          const dt = buildDt(picked.accept || '', !!picked.multiple);
+          if (dt.files.length) {
+            picked.files = dt.files;
+            picked.dispatchEvent(new Event('input', {bubbles: true}));
+            picked.dispatchEvent(new Event('change', {bubbles: true}));
+            window.__cctrAttachedSig = sig;
+            return dt.files.length;
+          }
+        } catch (_e) {}
+      }
+    }
+    // 部分网站（千问 / 豆包 / 元宝未渲染 input[type=file] 时）监听输入框 ClipboardEvent('paste') 图片粘贴
+    if (hasImages && composerEl) {
+      try {
+        const dtImg = buildDt('image/*', true);
+        if (dtImg.files.length) {
+          composerEl.focus();
+          composerEl.dispatchEvent(new ClipboardEvent('paste', {bubbles: true, cancelable: true, clipboardData: dtImg}));
+          window.__cctrAttachedSig = sig;
+          return dtImg.files.length;
+        }
+      } catch (_e) {}
+    }
+    return 0;
   }
 
   if (!forceOverwrite && sigPrefix && currentVal.includes(sigPrefix)) {
-    attachedCount = tryAttachFiles();
+    attachedCount = tryAttachFiles(el);
     focusAtEnd(el);
     return JSON.stringify({filled: true, alreadyFilled: true, attached: attachedCount, tag: el.tagName});
   }
@@ -969,7 +1005,7 @@ _AUTO_PREPARE_CHAT_JS = r"""(function(promptText, attachments, forceOverwrite) {
     }
   }
   el.dataset.cctrFilled = '1';
-  attachedCount = tryAttachFiles();
+  attachedCount = tryAttachFiles(el);
   focusAtEnd(el);
   return JSON.stringify({filled: true, alreadyFilled: false, attached: attachedCount, tag: el.tagName});
 })"""
@@ -1089,7 +1125,7 @@ class AiWebAssistantDialog(QDialog):
         self._profile.setCachePath(str(profile_dir / "cache"))
         self._profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
 
-        self._page = QWebEnginePage(self._profile, self)
+        self._page = _SingleTabWebEnginePage(self._profile, self)
         self._web = QWebEngineView(self)
         self._web.setPage(self._page)
         s = self._web.settings()
@@ -1196,7 +1232,12 @@ class AiWebAssistantDialog(QDialog):
             q_cnt = int(self._handoff.get("question_count") or 0)
             n_cnt = int(self._handoff.get("note_count") or 0)
             att_cnt = int(res.get("attached") or 0)
-            att_note = f" · 已自动附带 {att_cnt} 个附件" if att_cnt else ""
+            if att_cnt:
+                att_note = f" · 已自动附带 {att_cnt} 个附件"
+            elif self._handoff.get("image_paths"):
+                att_note = " · 如需附板书图请点「📂 WorkBuddy 任务包」拖入"
+            else:
+                att_note = ""
             self._status_lbl.setStyleSheet(
                 "color:#14533c;font-size:12px;font-weight:700;padding:3px 8px;background:#e8f5ee;border:1px solid #b5cfc4;border-radius:4px;"
             )
@@ -1575,6 +1616,7 @@ class DesktopBridge(QObject):
             "aiConfig": load_ai_config().to_dict(),
             "aiPresets": [{"key": k, **v} for k, v in PROVIDER_PRESETS.items()],
             "aiWebPresets": [{"key": k, "label": v[0], "url": v[1]} for k, v in WEB_ASSISTANT_PRESETS.items()],
+            "aiScenarioPresets": [{"key": k, **v} for k, v in PROMPT_SCENARIO_PRESETS.items()],
             "aiCliAgents": probe_local_cli_agents(),
             "aiWorkspace": self._ai_ws_payload(),
             **self._tasks_and_logs_payload(),
@@ -2226,11 +2268,11 @@ class DesktopBridge(QObject):
     def detectLocalCliAgents(self) -> str:
         return json.dumps({"ok": True, "agents": probe_local_cli_agents()}, ensure_ascii=False)
 
-    @Slot(result=str)
-    def prepareWorkBuddyHandoff(self) -> str:
+    @Slot(str, result=str)
+    def prepareWorkBuddyHandoff(self, scenario: str = "standard") -> str:
         try:
             custom_p = load_ai_config().custom_prompt
-            pack = build_workbench_handoff_pack(self._ai_ws, custom_prompt=custom_p)
+            pack = build_workbench_handoff_pack(self._ai_ws, custom_prompt=custom_p, scenario=scenario or "standard")
             self._emit_ai_ws()
             QApplication.clipboard().setText(pack["prompt_text"])
             wb_gui = next((a["path"] for a in probe_local_cli_agents() if a.get("kind") == "gui"), "")
@@ -2242,11 +2284,60 @@ class DesktopBridge(QObject):
         except Exception as e:
             return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
 
-    @Slot(str)
-    def openAiWebWorkbench(self, assistant_key: str):
+    @Slot(str, result=str)
+    def copyAiPromptOnly(self, scenario: str = "standard") -> str:
         try:
             custom_p = load_ai_config().custom_prompt
-            pack = build_workbench_handoff_pack(self._ai_ws, custom_prompt=custom_p)
+            pack = build_workbench_handoff_pack(self._ai_ws, custom_prompt=custom_p, scenario=scenario or "standard")
+            self._emit_ai_ws()
+            QApplication.clipboard().setText(pack["prompt_text"])
+            return json.dumps(
+                {
+                    "ok": True,
+                    "charCount": len(pack["prompt_text"]),
+                    "questionCount": pack["question_count"],
+                    "noteCount": pack["note_count"],
+                    "scenarioLabel": pack.get("scenario_label", ""),
+                    "preview": pack["prompt_text"][:280],
+                },
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+
+    @Slot(str, str, result=str)
+    def copyAndLaunchExternalAi(self, assistant_key: str, scenario: str = "standard") -> str:
+        try:
+            key = assistant_key if assistant_key in WEB_ASSISTANT_PRESETS else "qianwen"
+            label, url = WEB_ASSISTANT_PRESETS[key]
+            custom_p = load_ai_config().custom_prompt
+            pack = build_workbench_handoff_pack(self._ai_ws, custom_prompt=custom_p, scenario=scenario or "standard")
+            self._emit_ai_ws()
+            QApplication.clipboard().setText(pack["prompt_text"])
+            QDesktopServices.openUrl(QUrl(url))
+            return json.dumps(
+                {
+                    "ok": True,
+                    "key": key,
+                    "label": label.split("（")[0],
+                    "url": url,
+                    "charCount": len(pack["prompt_text"]),
+                    "questionCount": pack["question_count"],
+                    "noteCount": pack["note_count"],
+                    "scenarioLabel": pack.get("scenario_label", ""),
+                    "handoffDir": pack["handoff_dir"],
+                    "hasImages": bool(pack.get("image_paths")),
+                },
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+
+    @Slot(str, str)
+    def openAiWebWorkbench(self, assistant_key: str, scenario: str = "standard"):
+        try:
+            custom_p = load_ai_config().custom_prompt
+            pack = build_workbench_handoff_pack(self._ai_ws, custom_prompt=custom_p, scenario=scenario or "standard")
             self._emit_ai_ws()
             QApplication.clipboard().setText(pack["prompt_text"])
         except Exception as e:

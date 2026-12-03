@@ -6,6 +6,7 @@ import dataclasses
 import html as html_lib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -92,10 +93,33 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
 
 WEB_ASSISTANT_PRESETS: dict[str, tuple[str, str]] = {
     "qianwen": ("通义千问（免 API 网页直连）", "https://www.qianwen.com/"),
-    "yuanbao": ("腾讯元宝 / WorkBuddy 助手", "https://yuanbao.tencent.com/"),
-    "deepseek": ("DeepSeek 网页助手", "https://chat.deepseek.com/"),
-    "kimi": ("Kimi 长文本助手", "https://kimi.moonshot.cn/"),
     "doubao": ("豆包 AI 助手", "https://www.doubao.com/chat/"),
+    "yuanbao": ("腾讯元宝 / WorkBuddy 助手", "https://yuanbao.tencent.com/"),
+    "kimi": ("Kimi 长文本助手", "https://www.kimi.com/"),
+    "deepseek": ("DeepSeek 网页助手", "https://chat.deepseek.com/"),
+}
+
+PROMPT_SCENARIO_PRESETS: dict[str, dict[str, str]] = {
+    "standard": {
+        "label": "🎯 考点精讲 + 配套真题（推荐）",
+        "role": "你是一位擅长考前系统梳理的名师",
+        "instruction": "按【核心考点】归纳，每个考点先给出直击要点的概念精讲与易错对比，再紧接对应真题编号，形成『讲完就练』闭环。",
+    },
+    "sprint": {
+        "label": "🔥 考前急救冲刺（高频押题 + 口诀）",
+        "role": "你是一位擅长考前48小时提分冲刺的金牌名师",
+        "instruction": "严格按出题频次从高到低排列考点，每个考点提炼『必背短口诀』+『1分钟速记结论』+『命题人最爱挖的坑』，帮助考前快速抢分。",
+    },
+    "formula": {
+        "label": "🧮 公式推导 & 计算题通解",
+        "role": "你是一位擅长理工科计算题拆解的名师",
+        "instruction": "重点提炼全部数学/物理/工程公式、每个符号的物理意义与单位换算陷阱，并归纳计算题『标准三步套路』，把涉及公式的真题集中归类。",
+    },
+    "feynman": {
+        "label": "🧠 大白话讲透（零基础费曼版）",
+        "role": "你是一位极擅长用生活例子讲懂复杂概念的助教",
+        "instruction": "禁止直接堆砌教材黑话！请用最通俗的大白话和生活中的类比把每个考点彻底讲明白，顺带点破『为什么错选某选项』，彻底解决看完答案还是不会的问题。",
+    },
 }
 
 _PRESET_COMPAT_ALIASES = {
@@ -843,8 +867,282 @@ _PREPROCESS_STOPWORDS = frozenset(
         "进行", "一个", "没有", "以下", "以上", "主要", "包括", "相关", "问题", "答案", "解析",
         "什么", "哪些", "如何", "为什么", "一般", "通常", "如果", "由于", "因此", "以及", "或者",
         "称为", "是指", "常见", "基本", "重要", "特点", "作用", "影响", "方法", "过程", "系统",
+        "特征", "关系", "条件", "情况", "说明", "描述", "判断", "选择", "填空", "简答", "论述",
+        "单选题", "多选题", "判断题", "填空题", "简答题", "计算题", "综合性", "示意图", "如图",
+        "所示", "已知", "求解", "得出", "能够", "不会", "可能", "应该", "需要", "通过", "采用",
+        "实现", "具有", "分为", "组成", "存在", "产生", "造成", "引起", "表示", "代表", "用来",
+        "照片", "板书", "课堂", "笔记", "讲义", "课件", "资料", "文档", "PDF", "pdf", "docx",
     }
 )
+_CJK_FUNC_SPLIT_RE = re.compile(
+    r"[的了在是和与及或把被将对为于中上下第个种类题选有而其之这那每各都也仅只就并但若则等以从到由按使让给向]+"
+)
+_STEM_PREFIX_NOISE_RE = re.compile(
+    r"^(?:(?:第\s*\d+\s*题|(?:\(|\[|（|【)?(?:单选题|多选题|判断题|填空题|简答题|计算题)(?:\)|\]|）|】)?|\d+[.、)）])\s*)+"
+)
+
+
+def _extract_keyphrases(texts: list[str], top_k: int = 12) -> list[str]:
+    """从中文题目与笔记文本中切分干净的 2~5 字专业短语及英文术语，屏蔽虚词粘连长句。"""
+    tf: Counter[str] = Counter()
+    df: Counter[str] = Counter()
+
+    for raw in texts:
+        s = (raw or "").strip()
+        if not s:
+            continue
+        doc_terms: set[str] = set()
+        # 1) 英文/公式标识符（如 Nyquist, TCP, HTTP, fs, O(nlogn)）
+        for m in re.findall(r"[A-Za-z][A-Za-z0-9_+-]{1,18}", s):
+            ml = m.lower()
+            if ml in _PREPROCESS_STOPWORDS or len(ml) < 2:
+                continue
+            tf[m] += 1
+            doc_terms.add(m)
+        # 2) 按标点、数字和中文高频虚词切分干净的中文词块
+        for cjk_chunk in re.findall(r"[\u4e00-\u9fff]{2,}", s):
+            for seg in _CJK_FUNC_SPLIT_RE.split(cjk_chunk):
+                seg = seg.strip()
+                if len(seg) < 2:
+                    continue
+                if len(seg) <= 5:
+                    if seg not in _PREPROCESS_STOPWORDS:
+                        tf[seg] += 1
+                        doc_terms.add(seg)
+                else:
+                    # 过长实词块截取 2~5 字滑窗候选短语（让“傅里叶变换”等完整术语优先成词）
+                    for n in (5, 4, 3, 2):
+                        for i in range(0, len(seg) - n + 1):
+                            sub = seg[i : i + n]
+                            if sub not in _PREPROCESS_STOPWORDS:
+                                tf[sub] += 1
+                                doc_terms.add(sub)
+        for t in doc_terms:
+            df[t] += 1
+
+    _TERM_SUFFIX_RE = re.compile(
+        r"(?:定理|变换|公式|协议|算法|方程|矩阵|函数|模型|分析|频率|频谱|原理|控制|容量|机制|效应|曲线|电路|响应|信号)$"
+    )
+    scored: list[tuple[float, str]] = []
+    for term, cnt in tf.items():
+        if cnt < 1:
+            continue
+        d_cnt = df[term]
+        is_cjk = bool(re.match(r"^[\u4e00-\u9fff]+$", term))
+        len_bonus = 1.20 if (is_cjk and 3 <= len(term) <= 5) else 1.0
+        sfx_bonus = 1.35 if (is_cjk and _TERM_SUFFIX_RE.search(term)) else 1.0
+        score = cnt * (1.0 + 0.35 * d_cnt) * len_bonus * sfx_bonus
+        scored.append((score, term))
+    scored.sort(key=lambda x: (-x[0], -len(x[1]), x[1]))
+
+    def _bigrams(w: str) -> set[str]:
+        return {w[i : i + 2] for i in range(len(w) - 1)} if len(w) >= 2 else set()
+
+    selected: list[str] = []
+    sel_bigrams: list[set[str]] = []
+    for _sc, cand in scored:
+        cl = cand.lower()
+        if any(cl == s.lower() or cl in s.lower() or s.lower() in cl for s in selected):
+            continue
+        c_bg = _bigrams(cl) if re.match(r"^[\u4e00-\u9fff]+$", cl) else set()
+        if c_bg and any(len(c_bg & s_bg) >= (1 if len(cl) <= 3 else 2) for s_bg in sel_bigrams):
+            continue
+        selected.append(cand)
+        sel_bigrams.append(c_bg)
+        if len(selected) >= top_k:
+            break
+    return selected
+
+
+def _extract_weighted_tokens(text: str, boost: float = 1.0) -> dict[str, float]:
+    """提取去停用词后的 2-gram/3-gram 中文词元与英文术语，用于 TF-IDF 余弦相似度匹配。"""
+    weights: dict[str, float] = {}
+    s = (text or "").strip()
+    if not s:
+        return weights
+
+    def _add(tok: str, w: float):
+        if tok in _PREPROCESS_STOPWORDS or tok.isdigit():
+            return
+        weights[tok] = weights.get(tok, 0.0) + w * boost
+
+    for m in re.findall(r"[A-Za-z][A-Za-z0-9_+-]{1,20}", s):
+        _add(m.lower(), 1.4)
+    for cjk_chunk in re.findall(r"[\u4e00-\u9fff]{2,}", s):
+        for seg in _CJK_FUNC_SPLIT_RE.split(cjk_chunk):
+            if len(seg) < 2:
+                continue
+            if 2 <= len(seg) <= 5:
+                _add(seg, 1.35)
+            for i in range(len(seg) - 1):
+                bg = seg[i : i + 2]
+                if bg not in _PREPROCESS_STOPWORDS:
+                    _add(bg, 1.0)
+            for i in range(len(seg) - 2):
+                _add(seg[i : i + 3], 1.15)
+    return weights
+
+
+def _tfidf_match_best(
+    query_text: str,
+    candidates: list[tuple[str, str, str]],
+) -> tuple[str | None, float]:
+    """在多个候选文档 (id, title_or_formula_text, body_text) 中返回 TF-IDF 余弦得分最高的项。"""
+    if not candidates:
+        return None, 0.0
+    q_vec = _extract_weighted_tokens(query_text, boost=1.0)
+    if not q_vec:
+        return None, 0.0
+
+    doc_vecs: list[tuple[str, dict[str, float]]] = []
+    df: Counter[str] = Counter()
+    for cid, title_txt, body_txt in candidates:
+        vec = _extract_weighted_tokens(body_txt, boost=1.0)
+        for k, v in _extract_weighted_tokens(title_txt, boost=2.2).items():
+            vec[k] = vec.get(k, 0.0) + v
+        doc_vecs.append((cid, vec))
+        for k in vec:
+            df[k] += 1
+
+    num_docs = len(doc_vecs)
+    idf = {tok: math.log((num_docs + 1.0) / (df.get(tok, 0) + 1.0)) + 1.0 for tok in set(q_vec) | set(df)}
+
+    q_w = {k: v * idf.get(k, 1.0) for k, v in q_vec.items()}
+    q_norm = math.sqrt(sum(v * v for v in q_w.values())) or 1.0
+
+    best_id: str | None = None
+    best_sim = 0.0
+    for cid, d_vec in doc_vecs:
+        if not d_vec:
+            continue
+        dot = 0.0
+        d_sq = 0.0
+        for k, v in d_vec.items():
+            wv = v * idf.get(k, 1.0)
+            d_sq += wv * wv
+            if k in q_w:
+                dot += q_w[k] * wv
+        if dot <= 0.0:
+            continue
+        sim = dot / (q_norm * (math.sqrt(d_sq) or 1.0))
+        if sim > best_sim:
+            best_sim = sim
+            best_id = cid
+    return best_id, best_sim
+
+
+def _normalize_stem_fp(stem_text: str) -> str:
+    txt = _STEM_PREFIX_NOISE_RE.sub("", (stem_text or "").strip())
+    return re.sub(r"[\s\W_]+", "", txt.lower())
+
+
+def _detect_near_duplicates(items: list[Question], threshold: float = 0.80) -> dict:
+    """精确 + 2-gram 中文词片倒排索引模糊去重检测（全量保留题目不删题，输出准确统计与样例对）。"""
+    exact_fps: dict[str, int] = {}
+    shingle_sets: list[set[str]] = []
+    num_sigs: list[tuple[str, ...]] = []
+    shingle_index: dict[str, list[int]] = defaultdict(list)
+
+    exact_dup = 0
+    near_dup = 0
+    dup_indices: set[int] = set()
+    dup_pairs: list[dict] = []
+
+    for idx, q in enumerate(items):
+        raw_stem = _STEM_PREFIX_NOISE_RE.sub("", html_to_plain_text(q.subject_html).strip())
+        fp = re.sub(r"[\s\W_]+", "", raw_stem.lower())
+        num_sig = tuple(re.findall(r"\d+(?:\.\d+)?", raw_stem))
+        num_sigs.append(num_sig)
+        if len(fp) < 4:
+            shingle_sets.append(set())
+            continue
+        shingles = {fp[i : i + 2] for i in range(len(fp) - 1)} if len(fp) >= 2 else {fp}
+        shingle_sets.append(shingles)
+
+        if fp in exact_fps:
+            first_i = exact_fps[fp]
+            exact_dup += 1
+            dup_indices.add(idx)
+            if len(dup_pairs) < 10:
+                dup_pairs.append({"q_a": first_i + 1, "q_b": idx + 1, "similarity": 1.0, "kind": "exact"})
+            continue
+
+        exact_fps[fp] = idx
+
+        # 用倒排索引快速召回共享稀缺 bigram 的候选（跳过在 >80 题中反复出现的超频常见片）
+        cand_counts: Counter[int] = Counter()
+        for sh in shingles:
+            bucket = shingle_index.get(sh)
+            if bucket and len(bucket) <= 80:
+                for prev_i in bucket:
+                    cand_counts[prev_i] += 1
+
+        matched_prev: int | None = None
+        best_jac = 0.0
+        for prev_i, hit in cand_counts.items():
+            if hit < 2 or num_sigs[prev_i] != num_sig:
+                continue
+            s_prev = shingle_sets[prev_i]
+            union_len = len(shingles | s_prev)
+            if not union_len:
+                continue
+            jac = len(shingles & s_prev) / union_len
+            if jac >= threshold and jac > best_jac:
+                best_jac = jac
+                matched_prev = prev_i
+
+        if matched_prev is not None:
+            near_dup += 1
+            dup_indices.add(idx)
+            if len(dup_pairs) < 10:
+                dup_pairs.append({"q_a": matched_prev + 1, "q_b": idx + 1, "similarity": round(best_jac, 2), "kind": "near"})
+        else:
+            for sh in shingles:
+                shingle_index[sh].append(idx)
+
+    total_dup = exact_dup + near_dup
+    return {
+        "exact_duplicate_count": exact_dup,
+        "near_duplicate_count": near_dup,
+        "duplicate_count": total_dup,
+        "unique_question_count": max(0, len(items) - total_dup),
+        "duplicate_pairs": dup_pairs,
+    }
+
+
+def _cluster_uncategorized_questions(uncat_qs: list[Question]) -> dict[str, list[Question]]:
+    """当题库缺失章节标签且无笔记匹配时，用判别性关键词锚点把杂乱题目聚合成清晰专题。"""
+    if len(uncat_qs) < 6:
+        out: dict[str, list[Question]] = defaultdict(list)
+        for q in uncat_qs:
+            out[q.question_type or "综合核心考点"].append(q)
+        return out
+
+    stem_texts = [html_to_plain_text(q.subject_html) for q in uncat_qs]
+    candidates = _extract_keyphrases(stem_texts, top_k=24)
+    # 筛选具有区分度的锚点：至少命中 2 题且不超过总题量的 55%
+    anchors: list[str] = []
+    max_hits = max(3, int(len(uncat_qs) * 0.55))
+    for term in candidates:
+        tl = term.lower()
+        hits = sum(1 for st in stem_texts if tl in st.lower())
+        if 2 <= hits <= max_hits:
+            anchors.append(term)
+        if len(anchors) >= 7:
+            break
+
+    if len(anchors) < 2:
+        out = defaultdict(list)
+        for q in uncat_qs:
+            out[q.question_type or "综合核心考点"].append(q)
+        return out
+
+    cand_docs = [(f"专题：{a}", a, a) for a in anchors]
+    clusters: dict[str, list[Question]] = defaultdict(list)
+    for q, st in zip(uncat_qs, stem_texts):
+        best_cid, sim = _tfidf_match_best(f"{st} {html_to_plain_text(q.answer)[:60]}", cand_docs)
+        clusters[best_cid if (best_cid and sim >= 0.08) else "综合核心考点"].append(q)
+    return clusters
 
 
 def _clean_note_text(text: str) -> tuple[str, int]:
@@ -998,42 +1296,34 @@ def preprocess_workspace_materials(workspace: KnowledgeWorkspace) -> dict:
     items = validate_questions(workspace.questions)
     workspace.questions = items
 
-    stem_fps: set[str] = set()
-    dup_count = 0
+    dup_info = _detect_near_duplicates(items, threshold=0.80)
+    dup_count = dup_info["duplicate_count"]
     chap_counter: Counter[str] = Counter()
     qtype_counter: Counter[str] = Counter()
-    kw_counter: Counter[str] = Counter()
+    corpus_texts: list[str] = []
 
     for q in items:
         plain_stem = html_to_plain_text(q.subject_html)
-        fp = re.sub(r"[\s\W_]+", "", plain_stem.lower())
-        if fp:
-            if fp in stem_fps:
-                dup_count += 1
-            else:
-                stem_fps.add(fp)
+        corpus_texts.append(plain_stem)
         chap_counter[(q.chapter_name or "未分类章节").strip() or "未分类章节"] += 1
         qtype_counter[(q.question_type or "单选题").strip() or "单选题"] += 1
-        for m in _TOKEN_RE.findall(plain_stem):
-            ml = m.lower()
-            if ml not in _PREPROCESS_STOPWORDS and not ml.isdigit() and 2 <= len(ml) <= 18:
-                kw_counter[m] += 1
 
     for n in workspace.notes:
-        sample_txt = f"{n.title} {n.ocr_summary} {n.raw_text[:2500]}"
-        for m in _TOKEN_RE.findall(sample_txt):
-            ml = m.lower()
-            if ml not in _PREPROCESS_STOPWORDS and not ml.isdigit() and 2 <= len(ml) <= 18:
-                kw_counter[m] += 1
+        sample_txt = f"{n.title} {n.suggested_topic} {' '.join(n.key_points)} {n.ocr_summary} {n.raw_text[:2500]}"
+        corpus_texts.append(sample_txt)
 
     cleaned_saved = sum(note_saved_map.values())
-    top_keywords = [k for k, _ in kw_counter.most_common(12)]
+    top_keywords = _extract_keyphrases(corpus_texts, top_k=12)
     chapter_summary = [{"name": k, "count": v} for k, v in chap_counter.most_common(8)]
     qtype_summary = [{"name": k, "count": v} for k, v in qtype_counter.most_common(8)]
 
     summary_bits: list[str] = []
     if items:
-        dup_txt = f"（含 {dup_count} 道相似重复题）" if dup_count else "（无重复题）"
+        dup_txt = (
+            f"（含 {dup_count} 道重复/高度相似题：精确 {dup_info['exact_duplicate_count']} · 相似 {dup_info['near_duplicate_count']}）"
+            if dup_count
+            else "（无重复题）"
+        )
         summary_bits.append(f"校验 {len(items)} 题{dup_txt}")
     if workspace.notes:
         summary_bits.append(f"{len(workspace.notes)} 份资料（{image_note_count} 张增强板书）")
@@ -1045,8 +1335,11 @@ def preprocess_workspace_materials(workspace: KnowledgeWorkspace) -> dict:
     report = {
         "ready": bool(items or workspace.notes),
         "question_count": len(items),
-        "unique_question_count": max(0, len(items) - dup_count),
+        "unique_question_count": dup_info["unique_question_count"],
         "duplicate_count": dup_count,
+        "exact_duplicate_count": dup_info["exact_duplicate_count"],
+        "near_duplicate_count": dup_info["near_duplicate_count"],
+        "duplicate_pairs": dup_info["duplicate_pairs"],
         "note_count": len(workspace.notes),
         "image_note_count": image_note_count,
         "cleaned_chars_saved": cleaned_saved,
@@ -1064,40 +1357,55 @@ def preprocess_workspace_materials(workspace: KnowledgeWorkspace) -> dict:
 
 
 def offline_classify_and_fuse(questions: list[Question], notes: list[NoteItem], title: str = "考点智能分类") -> KnowledgeWorkspace:
-    """免 API 零成本本地关键词/章节语义融合分类（同时作为大模型未分配题目的兜底引擎）。"""
+    """免 API 零成本 TF-IDF 加权语义与章节/笔记融合分类（支持未分章题库自动语义聚类）。"""
     ws_tmp = KnowledgeWorkspace(title=title, questions=list(questions), notes=list(notes))
     report = preprocess_workspace_materials(ws_tmp)
     items = ws_tmp.questions
     notes = ws_tmp.notes
-    note_tokens = {
-        n.id: _tokenize_zh(f"{n.title} {n.suggested_topic} {n.ocr_summary} {' '.join(n.key_points)} {n.raw_text[:2000]}")
+
+    note_candidates = [
+        (
+            n.id,
+            f"{n.title} {n.suggested_topic} {' '.join(n.formulas)}",
+            f"{n.ocr_summary} {' '.join(n.key_points)} {n.raw_text[:2500]}",
+        )
         for n in notes
-    }
+    ]
+    note_by_id = {n.id: n for n in notes}
 
     groups: dict[str, list[Question]] = defaultdict(list)
+    uncategorized: list[Question] = []
     for q in items:
         chap = (q.chapter_name or "").strip()
         if chap and chap != "未分类章节":
-            tname = chap
+            groups[chap].append(q)
+            continue
+        q_txt = f"{html_to_plain_text(q.subject_html)} {html_to_plain_text(q.answer)[:80]} {html_to_plain_text(q.analysis_html)[:100]}"
+        best_nid, sim = _tfidf_match_best(q_txt, note_candidates)
+        if best_nid and sim >= 0.08 and best_nid in note_by_id:
+            bn = note_by_id[best_nid]
+            tname = bn.suggested_topic or bn.title
+            groups[tname].append(q)
         else:
-            q_tok = _tokenize_zh(html_to_plain_text(q.subject_html) + " " + q.question_type)
-            best_note: NoteItem | None = None
-            best_score = 0
-            for n in notes:
-                sc = len(q_tok & note_tokens.get(n.id, set()))
-                if sc > best_score:
-                    best_score = sc
-                    best_note = n
-            tname = (best_note.suggested_topic or best_note.title) if (best_note and best_score >= 2) else (q.question_type or "综合核心考点")
-        groups[tname].append(q)
+            uncategorized.append(q)
+
+    if uncategorized:
+        for cname, q_sub in _cluster_uncategorized_questions(uncategorized).items():
+            groups[cname].extend(q_sub)
 
     topics: list[KnowledgeTopic] = []
     for idx, (tname, q_list) in enumerate(groups.items(), 1):
-        t_tok = _tokenize_zh(tname + " " + " ".join(html_to_plain_text(q.subject_html)[:100] for q in q_list[:10]))
-        matched_notes = []
+        t_query = f"{tname} " + " ".join(html_to_plain_text(q.subject_html)[:120] for q in q_list[:12])
+        matched_notes: list[NoteItem] = []
         for n in notes:
-            nt = note_tokens.get(n.id, set())
-            if tname in n.title or n.title in tname or tname == n.suggested_topic or len(t_tok & nt) >= 2:
+            if tname in n.title or n.title in tname or tname == n.suggested_topic:
+                matched_notes.append(n)
+                continue
+            _bid, sim = _tfidf_match_best(
+                t_query,
+                [(n.id, f"{n.title} {n.suggested_topic}", f"{n.ocr_summary} {' '.join(n.key_points)} {n.raw_text[:1500]}")],
+            )
+            if sim >= 0.10:
                 matched_notes.append(n)
 
         summary_lines = [f"本考点共汇集 **{len(q_list)}** 道题目。"]
@@ -1124,7 +1432,7 @@ def offline_classify_and_fuse(questions: list[Question], notes: list[NoteItem], 
 
     return KnowledgeWorkspace(
         title=title,
-        source_label="本地章节与笔记关键词融合",
+        source_label="本地 TF-IDF 语义与笔记融合",
         questions=items,
         notes=notes,
         topics=topics,
@@ -1236,16 +1544,17 @@ def ai_classify_and_fuse(
         except Exception:
             pass
 
-    # 兜底：任何未被精确映射的题目按关键词匹配至最相近考点，决不静默丢弃
-    topic_tokens = {
-        t.name: _tokenize_zh(f"{t.name} {t.summary_md} {' '.join(t.formulas)}")
+    # 兜底：任何未被精确映射的题目按 TF-IDF 语义匹配至最相近考点，决不静默丢弃
+    topic_candidates = [
+        (t.name, f"{t.name} {' '.join(t.formulas)}", t.summary_md)
         for t in topics
-    }
+    ]
     for q in items:
         target_name = assigned_map.get(q.id)
         if not target_name or target_name not in topic_by_name:
-            q_tok = _tokenize_zh(f"{q.chapter_name} {html_to_plain_text(q.subject_html)}")
-            target_name = max(topic_names, key=lambda tn: len(q_tok & topic_tokens[tn]))
+            q_txt = f"{q.chapter_name} {html_to_plain_text(q.subject_html)} {html_to_plain_text(q.answer)[:60]}"
+            matched_t, _sim = _tfidf_match_best(q_txt, topic_candidates)
+            target_name = matched_t or topic_names[0]
         topic_by_name[target_name].question_ids.append(q.id)
 
     non_empty_topics = [t for t in topics if t.question_ids or t.note_ids]
@@ -1260,8 +1569,12 @@ def ai_classify_and_fuse(
     )
 
 
-def build_workbench_handoff_pack(workspace: KnowledgeWorkspace, custom_prompt: str = "") -> dict:
-    """对笔记与题库完成预处理（清洗/去重/公式要点抽取/图像增强）并生成一键填入助手的数据包。"""
+def build_workbench_handoff_pack(
+    workspace: KnowledgeWorkspace,
+    custom_prompt: str = "",
+    scenario: str = "standard",
+) -> dict:
+    """对笔记与题库完成预处理（清洗/去重/公式要点抽取/图像增强）并生成按场景定制的一键填入/复制提示词数据包。"""
     items = validate_questions(workspace.questions)
     if not items:
         raise ValueError("请先载入题库后再生成 AI 整理指令")
@@ -1329,10 +1642,13 @@ def build_workbench_handoff_pack(workspace: KnowledgeWorkspace, custom_prompt: s
         + (f"- 笔记预提取公式/结论：{fm_brief}\n" if fm_brief else "")
     )
 
+    sc_key = scenario if scenario in PROMPT_SCENARIO_PRESETS else "standard"
+    sc_cfg = PROMPT_SCENARIO_PRESETS[sc_key]
     extra = f"\n用户附加整理偏好：{custom_prompt.strip()}" if (custom_prompt or "").strip() else ""
     header_prompt = (
-        f"你是一位擅长考前复习梳理的名师。我已完成资料预处理，请把下面【课堂笔记】与【共 {n_qs} 道考题（编号 Q1~Q{n_qs}）】"
-        f"融合整理为按【核心考点】归纳的「先知识点精讲、后紧接对应真题」复习结构。{extra}\n"
+        f"{sc_cfg['role']}（整理模式：{sc_cfg['label']}）。我已完成全部资料预处理，请把下面【课堂笔记】与【共 {n_qs} 道考题（编号 Q1~Q{n_qs}）】"
+        f"融合整理为按【核心考点】归纳的「先知识点精讲、后紧接对应真题」复习结构。\n"
+        f"重点整理要求：{sc_cfg['instruction']}{extra}\n"
         "请严格输出一个 ```json ... ``` 代码块，格式如下（questions 数组里填题号如 \"Q1\"、\"Q2-Q8\"，请覆盖全部题目）：\n"
         "```json\n"
         '{"topics": [\n'
@@ -1387,6 +1703,8 @@ def build_workbench_handoff_pack(workspace: KnowledgeWorkspace, custom_prompt: s
         "prompt_text": prompt_text,
         "chat_prompt_text": chat_prompt_text,
         "preprocess_report": report,
+        "scenario": sc_key,
+        "scenario_label": sc_cfg["label"],
         "question_count": n_qs,
         "note_count": len(workspace.notes),
     }
@@ -1520,22 +1838,28 @@ def parse_external_assistant_reply(
 
     topic_names = [t.name for t in topics]
     topic_by_name = {t.name: t for t in topics}
-    topic_tokens = {t.name: _tokenize_zh(f"{t.name} {t.summary_md} {' '.join(t.formulas)}") for t in topics}
+    topic_candidates = [(t.name, f"{t.name} {' '.join(t.formulas)}", t.summary_md) for t in topics]
     for q in items:
         if q.id in seen_qids:
             continue
-        q_tok = _tokenize_zh(f"{q.chapter_name} {html_to_plain_text(q.subject_html)}")
-        best_name = max(topic_names, key=lambda tn: len(q_tok & topic_tokens[tn]))
-        topic_by_name[best_name].question_ids.append(q.id)
+        q_txt = f"{q.chapter_name} {html_to_plain_text(q.subject_html)} {html_to_plain_text(q.answer)[:60]}"
+        best_name, _sim = _tfidf_match_best(q_txt, topic_candidates)
+        topic_by_name[best_name or topic_names[0]].question_ids.append(q.id)
 
-    note_tokens = {n.id: _tokenize_zh(f"{n.title} {n.suggested_topic} {n.ocr_summary} {n.raw_text[:1000]}") for n in notes}
     for t in topics:
-        tt = topic_tokens[t.name]
-        t.note_ids = [
-            n.id
-            for n in notes
-            if t.name in n.title or n.title in t.name or t.name == n.suggested_topic or len(tt & note_tokens[n.id]) >= 2
-        ]
+        t_query = f"{t.name} {t.summary_md} {' '.join(t.formulas)}"
+        matched: list[str] = []
+        for n in notes:
+            if t.name in n.title or n.title in t.name or t.name == n.suggested_topic:
+                matched.append(n.id)
+                continue
+            _bid, sim = _tfidf_match_best(
+                t_query,
+                [(n.id, f"{n.title} {n.suggested_topic}", f"{n.ocr_summary} {' '.join(n.key_points)} {n.raw_text[:1000]}")],
+            )
+            if sim >= 0.10:
+                matched.append(n.id)
+        t.note_ids = matched
 
     non_empty = [t for t in topics if t.question_ids or t.note_ids]
     return KnowledgeWorkspace(

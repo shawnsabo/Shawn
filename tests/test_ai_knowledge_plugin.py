@@ -511,4 +511,74 @@ def test_auto_prepare_chat_js_textarea_and_contenteditable():
     assert res2["dom"]["firstFileName"] == "board_01.jpg"
     assert res2["dom"]["activeId"] == "composer_ce"
 
+    # Case 3: 腾讯元宝高度仅 h=20px 的 contenteditable 输入栏 + 无 input[type=file] 时回退 ClipboardEvent paste
+    html_yb = """<!doctype html><html><body>
+      <div id="composer_ce" contenteditable="true" style="width:520px;height:20px;line-height:20px;"></div>
+      <script>
+        window.__pastedImageCount = 0;
+        document.getElementById('composer_ce').addEventListener('paste', function(e) {
+          if (e.clipboardData && e.clipboardData.files && e.clipboardData.files.length) {
+            window.__pastedImageCount = e.clipboardData.files.length;
+          }
+        });
+      </script>
+    </body></html>"""
+    res3 = _run_js_on_html(html_yb, prompt, att)
+    assert res3["fill"]["filled"] is True
+    assert res3["fill"]["attached"] == 1
+    assert prompt[:30] in res3["dom"]["ceText"]
+
+
+def test_algorithm_keyphrases_tfidf_near_dup_clustering_and_scenarios(monkeypatch, tmp_path: Path):
+    hdir = tmp_path / "ai_handoff"
+    hdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ak, "get_handoff_dir", lambda: hdir)
+
+    # 1. 中文关键短语切分：拒绝整句粘连，提取专业短语
+    phrases = ak._extract_keyphrases(
+        [
+            "关于奈奎斯特采样定理与傅里叶变换频谱的混叠失真问题",
+            "利用奈奎斯特采样定理计算连续信号最小采样频率",
+            "香农信道容量公式与信噪比关系",
+            "傅里叶变换把信号从时域变换到频域",
+        ],
+        top_k=8,
+    )
+    assert all(len(p) <= 10 for p in phrases)
+    assert any("奈奎斯特" in p or "采样定理" in p or "傅里叶变换" in p for p in phrases)
+
+    # 2. 3-Shingle 模糊查重（识别高度相似题与序号噪音，保留全部题目）
+    qs_dup = [
+        Question(id="d1", question_type="单选题", subject_html="<p>1. TCP三次握手中客户端首次发送的报文标志位是哪一个？</p>", answer="A", has_options=False, options=[], subject_name="网络", chapter_name="未分类章节"),
+        Question(id="d2", question_type="单选题", subject_html="<p>第2题 (单选题) TCP三次握手中客户端首次发送报文标志位是哪一项？</p>", answer="A", has_options=False, options=[], subject_name="网络", chapter_name="未分类章节"),
+        Question(id="d3", question_type="单选题", subject_html="<p>HTTP协议默认使用哪个熟知传输层端口号进行通信？</p>", answer="80", has_options=False, options=[], subject_name="网络", chapter_name="未分类章节"),
+    ]
+    drep = ak._detect_near_duplicates(qs_dup, threshold=0.78)
+    assert drep["near_duplicate_count"] == 1 and drep["duplicate_count"] == 1
+    assert drep["unique_question_count"] == 2
+
+    # 3. TF-IDF 语义匹配战胜长篇冗杂干扰候选
+    cand_docs = [
+        ("冗长错配考点", "软件工程", "管理 文档 流程 评审 进度 测试 计划 需求 用例 模块 设计 模式 架构 规范 " * 4 + "相关 基础 理论"),
+        ("傅里叶变换专题", "傅里叶变换 频谱", "时域 信号 变换 到 频域"),
+    ]
+    best_c, _ = ak._tfidf_match_best("把时域信号进行傅里叶变换得到频谱", cand_docs)
+    assert best_c == "傅里叶变换专题"
+
+    # 4. 无章节杂乱题库自动聚为 >= 2 个语义专题，而不是全部堆入“单选题”
+    uncat = []
+    for i in range(4):
+        uncat.append(Question(id=f"u_f_{i}", question_type="单选题", subject_html=f"<p>傅里叶变换频谱与卷积定理第{i}题</p>", answer="A", has_options=False, options=[], subject_name="综合", chapter_name="未分类章节"))
+        uncat.append(Question(id=f"u_t_{i}", question_type="单选题", subject_html=f"<p>TCP三次握手与滑动窗口流量控制第{i}题</p>", answer="B", has_options=False, options=[], subject_name="综合", chapter_name="未分类章节"))
+    ws_cluster = ak.offline_classify_and_fuse(uncat, [], title="无章节测试")
+    assert len(ws_cluster.topics) >= 2
+    assert sum(len(t.question_ids) for t in ws_cluster.topics) == 8
+
+    # 5. 4 套免打字场景话术模板
+    for sc_key in ("standard", "sprint", "formula", "feynman"):
+        pack = ak.build_workbench_handoff_pack(ws_cluster, scenario=sc_key)
+        assert pack["scenario"] == sc_key
+        assert ak.PROMPT_SCENARIO_PRESETS[sc_key]["instruction"][:10] in pack["prompt_text"]
+
+
 

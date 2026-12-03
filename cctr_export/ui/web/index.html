@@ -290,10 +290,16 @@
 
                 <div id="srcPaneChaoxing" style="display:none;">
                   <div class="src-card">
-                    <strong>内置浏览器登录 & font-cxsecret 字体自动解密</strong>
-                    支持学习通账号密码、手机扫码或高校统一身份认证（SSO）正常登录，进入作业/测验详情后点击顶部「提取本页题目」，端侧 OCR 自动还原混淆汉字并保留公式图片。
+                    <strong>内置浏览器登录 & 多平台作业/测验捕获</strong>
+                    支持超星学习通（自动还原混淆汉字）、智慧树（知到）、中国大学 MOOC 在内的小窗口正常登录/统一身份认证；进入具体作业、考试或章节测验详情页后，点击顶部「提取本页题目」即可一键入库。
                   </div>
-                  <button class="btn btn-carbon" style="width:100%;height:39px;" data-open-platform="chaoxing">打开超星学习通捕获窗口 →</button>
+                  <div style="display:grid;grid-template-columns:1fr;gap:8px;">
+                    <button class="btn btn-carbon" style="width:100%;height:39px;" data-open-platform="chaoxing">打开超星学习通捕获窗口 →</button>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                      <button class="btn btn-outline" style="height:34px;font-size:12px;" data-open-platform="zhihuishu">智慧树（知到）捕获</button>
+                      <button class="btn btn-outline" style="height:34px;font-size:12px;" data-open-platform="icourse163">中国大学 MOOC 捕获</button>
+                    </div>
+                  </div>
                 </div>
 
                 <div id="srcPaneYuketang" style="display:none;">
@@ -534,23 +540,48 @@
               </div>
 
               <div class="ai-mode-pane" id="aiModePaneWeb">
+                <div class="ai-scenario-row">
+                  <span class="ai-scenario-lbl">整理话术风格（不用自己打字）：</span>
+                  <div class="ai-scenario-pills" id="aiScenarioPills">
+                    <button type="button" class="sc-pill active" data-scenario="standard">🎯 考点精讲 + 真题</button>
+                    <button type="button" class="sc-pill" data-scenario="sprint">🔥 考前急救冲刺</button>
+                    <button type="button" class="sc-pill" data-scenario="formula">🧮 公式计算通解</button>
+                    <button type="button" class="sc-pill" data-scenario="feynman">🧠 大白话讲透</button>
+                  </div>
+                </div>
+
+                <div class="ai-launch-strip">
+                  <div class="ai-launch-head">
+                    <strong>⚡ 方式 1：一键复制全套整理话术并打开电脑浏览器（用你已登录的千问 / 豆包，进去按 Ctrl+V → 回车即可）</strong>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-carbon" style="height:36px;font-size:12.5px;" data-ext-ai="qianwen">📋 复制并去通义千问 ↗</button>
+                    <button type="button" class="btn btn-carbon" style="height:36px;font-size:12.5px;background:var(--jade);" data-ext-ai="doubao">📋 复制并去豆包 ↗</button>
+                    <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-ext-ai="yuanbao">📋 复制并去腾讯元宝 ↗</button>
+                    <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-ext-ai="kimi">📋 复制并去 Kimi ↗</button>
+                    <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-action="copy-ai-prompt">📄 仅一键复制整套话术</button>
+                  </div>
+                  <div id="aiCopyResultBar" class="ai-copy-result" style="display:none;"></div>
+                </div>
+
                 <div class="ai-autofill-hint">
-                  <strong>✨ 真正一键整理（自动预填、直接按回车）：</strong>
-                  点击下方任意助手 → 自动清洗去重与提炼材料、打开工作台并<b>自动填满提示词与板书附件</b>且聚焦输入框，<b>您只需按一下 Enter（回车）即可发送</b>！
+                  <strong>✨ 方式 2（软件内置窗）：</strong>
+                  点击下方内置工作台 → 自动填满提示词与板书附件并聚焦输入框，<b>您只需按 Enter 回车发送</b>，生成后点右上角「② 提取 AI 回复」直接成图谱！
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
-                  <button type="button" class="btn btn-carbon" style="height:35px;font-size:12.5px;" data-workbench="qianwen">打开通义千问一键整理 →</button>
-                  <button type="button" class="btn btn-outline" style="height:35px;font-size:12.5px;" data-workbench="yuanbao">腾讯元宝 / WorkBuddy 助手</button>
-                  <button type="button" class="btn btn-outline" style="height:35px;font-size:12.5px;" data-workbench="deepseek">DeepSeek 网页版</button>
-                  <button type="button" class="btn btn-outline" style="height:35px;font-size:12.5px;" data-workbench="kimi">Kimi</button>
-                  <button type="button" class="btn btn-outline" style="height:35px;font-size:12.5px;border-color:var(--jade-line);color:var(--jade);" data-action="prepare-workbuddy">📂 生成 WorkBuddy 桌面任务包</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="qianwen">内置窗 · 通义千问 →</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="doubao">内置窗 · 豆包 →</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="yuanbao">内置窗 · 腾讯元宝 / WorkBuddy</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="kimi">内置窗 · Kimi</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="deepseek">内置窗 · DeepSeek</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;border-color:var(--jade-line);color:var(--jade);" data-action="prepare-workbuddy">📂 生成 WorkBuddy 桌面任务包</button>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
                   <button type="button" class="btn btn-outline" style="height:31px;font-size:12px;" data-action="toggle-paste-reply">📋 从粘贴框回填 AI 回复</button>
                   <button type="button" class="btn btn-outline" style="height:31px;font-size:12px;" data-action="apply-clipboard-reply">读取当前剪贴板生成考点树 ✨</button>
                 </div>
                 <div id="aiReplyPasteWrap" style="display:none;margin-top:8px;">
-                  <textarea class="ai-textarea" id="aiReplyPasteArea" rows="4" placeholder="粘贴来自通义千问 / WorkBuddy / DeepSeek 的完整回复（支持 JSON 或 ## 考点 Markdown）…"></textarea>
+                  <textarea class="ai-textarea" id="aiReplyPasteArea" rows="4" placeholder="粘贴来自通义千问 / 豆包 / WorkBuddy / DeepSeek 的完整回复（支持 JSON 或 ## 考点 Markdown）…"></textarea>
                   <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
                     <button type="button" class="btn btn-carbon" style="height:30px;font-size:12px;" data-action="apply-pasted-reply">立即解析并生成考点树 →</button>
                   </div>
