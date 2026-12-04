@@ -17,6 +17,8 @@ hiddenimports = [
     'sqlite3',
     'ctypes.wintypes',
     'pypdf',
+    'httpx',
+    'websocket',
     'cctr_export.core.process_guard',
     'cctr_export.plugins',
     'cctr_export.plugins.ai_knowledge',
