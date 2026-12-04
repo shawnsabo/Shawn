@@ -1657,6 +1657,8 @@ class DesktopBridge(QObject):
             threading.Thread(target=lambda: recognize_captcha(b""), daemon=True).start()
 
     def stop_workers(self):
+        if self._builtin_dl_cancel is not None:
+            self._builtin_dl_cancel.set()
         for w in list(self._workers):
             try:
                 w.quit()
@@ -2814,8 +2816,44 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_bridge"):
             self._bridge.windowStateChanged.emit(self.isMaximized())
 
+    def shutdown(self):
+        if getattr(self, "_shut_down", False):
+            return
+        self._shut_down = True
+        try:
+            if hasattr(self, "_timer"):
+                self._timer.stop()
+        except Exception:
+            pass
+        try:
+            for dlg in list(self.findChildren(QDialog)):
+                try:
+                    dlg.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_bridge"):
+                self._bridge.stop_workers()
+        except Exception:
+            pass
+        try:
+            builtin_ai.stop()
+        except Exception:
+            pass
+        try:
+            engine.shutdown()
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "_view") and self._view is not None:
+                self._view.stop()
+                if self._view.page() is not None:
+                    self._view.page().setWebChannel(None)
+        except Exception:
+            pass
+
     def closeEvent(self, event):
-        self._bridge.stop_workers()
-        builtin_ai.stop()
-        engine.shutdown()
+        self.shutdown()
         super().closeEvent(event)

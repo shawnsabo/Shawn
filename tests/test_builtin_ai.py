@@ -299,3 +299,64 @@ def test_ensure_running_stderr_log_on_early_exit(monkeypatch, tmp_path: Path):
     mgr = ba.BuiltinAiManager()
     with pytest.raises(RuntimeError, match="bad flag"):
         mgr.ensure_running("qwen25_1.5b")
+
+
+def test_win32_job_object_kills_background_child_on_parent_hard_crash():
+    """验证模拟任务管理器强杀/崩溃（TerminateProcess 绕过 closeEvent 与 atexit）时，
+    Windows NT 内核 Job Object 仍能 100% 秒杀绑定的后台子进程，绝无后台残留。"""
+    import os
+    import subprocess
+    import sys
+    from cctr_export.core import process_guard as pg
+
+    if os.name != "nt":
+        pytest.skip("Windows Job Object test")
+
+    def _pid_alive(pid: int) -> bool:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong(0)
+            if ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return code.value == 259  # STILL_ACTIVE
+            return False
+        finally:
+            ctypes.windll.kernel32.CloseHandle(h)
+
+    parent_code = (
+        "import subprocess, sys, time\n"
+        "from cctr_export.core.process_guard import bind_background_process\n"
+        "flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], creationflags=flags)\n"
+        "ok = bind_background_process(child)\n"
+        "print(f'BOUND={ok} CHILD_PID={child.pid}', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    parent = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        creationflags=flags,
+    )
+    child_pid = 0
+    try:
+        line = parent.stdout.readline().strip()
+        assert "BOUND=True" in line, f"Expected BOUND=True, got: {line!r}"
+        child_pid = int(line.split("CHILD_PID=", 1)[1])
+        assert _pid_alive(child_pid) is True
+
+        # 硬杀父进程（等同任务管理器结束任务 / 进程崩溃，不触发 closeEvent 与 atexit）
+        parent.kill()
+        parent.wait(timeout=5.0)
+
+        # 等待内核回收 Job Object 子进程（通常 <50ms）
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and _pid_alive(child_pid):
+            time.sleep(0.05)
+        assert _pid_alive(child_pid) is False, f"Child process {child_pid} leaked after parent hard kill!"
+    finally:
+        pg.terminate_process_tree(parent, timeout=1.0)

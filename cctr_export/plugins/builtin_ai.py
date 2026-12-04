@@ -21,6 +21,11 @@ import httpx
 
 from .ai_knowledge import ModelProfile
 from ..core.http_utils import ResilientHttpSession
+from ..core.process_guard import (
+    bind_background_process,
+    sweep_orphan_processes_under,
+    terminate_process_tree,
+)
 
 LLAMA_CPP_RELEASE = "b12977"
 LLAMA_CPP_ASSETS = {
@@ -726,15 +731,7 @@ class BuiltinAiManager:
             self._port = 0
             self._active_model_key = ""
             self._backend = ""
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3.0)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+            terminate_process_tree(proc, timeout=3.0)
 
     def default_ready_model_key(self) -> str:
         hw = probe_hardware_tier()
@@ -775,6 +772,8 @@ class BuiltinAiManager:
 
             if self._is_proc_alive():
                 self.stop()
+            else:
+                sweep_orphan_processes_under(get_ai_runtime_root(), ("llama-server.exe",))
 
             hw = probe_hardware_tier()
             ngl_attempts = ["99", "0"] if hw["prefer_vulkan"] else ["0"]
@@ -819,6 +818,7 @@ class BuiltinAiManager:
                         stderr=log_fh,
                         creationflags=flags,
                     )
+                    bind_background_process(proc)
                 finally:
                     log_fh.close()
                 sess = ResilientHttpSession(timeout=2.0, prefer_direct=True)
@@ -856,7 +856,7 @@ class BuiltinAiManager:
                     }
 
                 if proc.poll() is None:
-                    proc.terminate()
+                    terminate_process_tree(proc, timeout=2.0)
                 if not last_err:
                     last_err = "等待服务就绪超时 (45s)"
 

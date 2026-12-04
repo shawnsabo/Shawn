@@ -13,8 +13,10 @@ hiddenimports = [
     'sqlite3',
     'ctypes.wintypes',
     'pypdf',
+    'cctr_export.core.process_guard',
     'cctr_export.plugins',
     'cctr_export.plugins.ai_knowledge',
+    'cctr_export.plugins.builtin_ai',
 ]
 
 for pkg in ('ddddocr', 'onnxruntime', 'socksio', 'certifi'):

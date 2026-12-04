@@ -106,7 +106,9 @@ def _run_self_check(out_file: str = "") -> int:
     from cctr_export.core.database import init_db
     from cctr_export.core.integrity import sanitize_rich_html
     from cctr_export.core.kernels import get_export_dir
+    from cctr_export.core.process_guard import _ensure_win32_job
     from cctr_export.plugins.ai_knowledge import PROVIDER_PRESETS
+    from cctr_export.plugins.builtin_ai import BUILTIN_MODELS
 
     init_db()
     export_dir = get_export_dir()
@@ -125,7 +127,9 @@ def _run_self_check(out_file: str = "") -> int:
 
     sanitized = sanitize_rich_html("<table><tabody><tr><td>OK</td></tr></tabody></table>")
     assert "<tbody>" in sanitized
-    assert certifi.where() and pypdf.__version__ and PROVIDER_PRESETS
+    assert certifi.where() and pypdf.__version__ and PROVIDER_PRESETS and BUILTIN_MODELS
+    if sys.platform == "win32":
+        assert _ensure_win32_job() is not None, "Win32 Job Object 守护句柄初始化失败"
     assert AES and Image and onnxruntime and socksio
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     summary = (
@@ -171,6 +175,18 @@ def main():
         init_db()
 
         window = MainWindow()
+        app.aboutToQuit.connect(window.shutdown)
+        try:
+            import signal
+
+            def _handle_sig(_sig, _frame):
+                window.shutdown()
+                app.quit()
+
+            signal.signal(signal.SIGINT, _handle_sig)
+            signal.signal(signal.SIGTERM, _handle_sig)
+        except Exception:
+            pass
         window.show()
         sys.exit(app.exec())
     except SystemExit:

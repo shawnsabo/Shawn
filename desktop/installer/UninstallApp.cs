@@ -52,20 +52,30 @@ namespace CCTRCloudSetup
         internal static void KillRunningApp(string installDir)
         {
             string normPrefix = installDir.TrimEnd('\\', '/') + "\\";
-            foreach (var proc in Process.GetProcessesByName("CCTRCloudExportDesktop"))
+            string aiRuntimePrefix = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".cctr_export",
+                "ai_runtime"
+            ) + "\\";
+            foreach (string procName in new[] { "CCTRCloudExportDesktop", "QtWebEngineProcess", "llama-server" })
             {
-                try
+                foreach (var proc in Process.GetProcessesByName(procName))
                 {
-                    string modPath = proc.MainModule != null ? proc.MainModule.FileName : "";
-                    if (string.IsNullOrEmpty(modPath) || !modPath.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase))
+                    try
                     {
-                        continue;
+                        string modPath = proc.MainModule != null ? proc.MainModule.FileName : "";
+                        bool inInstall = !string.IsNullOrEmpty(modPath) && modPath.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase);
+                        bool inAiRuntime = !string.IsNullOrEmpty(modPath) && modPath.StartsWith(aiRuntimePrefix, StringComparison.OrdinalIgnoreCase);
+                        if (!inInstall && !inAiRuntime)
+                        {
+                            continue;
+                        }
+                        proc.Kill();
+                        proc.WaitForExit(3000);
                     }
-                    proc.Kill();
-                    proc.WaitForExit(3000);
-                }
-                catch
-                {
+                    catch
+                    {
+                    }
                 }
             }
         }
