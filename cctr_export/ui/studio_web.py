@@ -81,7 +81,13 @@ from ..plugins.ai_knowledge import (
     probe_local_cli_agents,
     save_ai_config,
 )
-from ..plugins.builtin_ai import builtin_ai, download_builtin_ai, import_custom_gguf
+from ..plugins.builtin_ai import (
+    BUILTIN_MODELS,
+    builtin_ai,
+    download_builtin_ai,
+    import_custom_gguf,
+    is_model_ready,
+)
 from ..core.kernels import (
     KERNEL_LABELS,
     cleanup_empty_legacy_output_dirs,
@@ -105,29 +111,46 @@ from ..core.web_capture import (
 )
 
 
+def _resolve_icon_path(filename: str) -> Path | None:
+    candidates = [
+        Path(__file__).resolve().parent / "assets" / filename,
+        Path(__file__).resolve().parent / "web" / "assets" / filename,
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.extend([
+            Path(meipass) / "cctr_export" / "ui" / "assets" / filename,
+            Path(meipass) / "cctr_export" / "ui" / "web" / "assets" / filename,
+        ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def _build_atelier_icon() -> QIcon:
-    """绘制 Editorial Atelier 裁切十字标应用图标。"""
+    """加载多尺寸高清「知卷 · AI 备考工坊」应用图标（含矢量降级兜底）。"""
+    ico_path = _resolve_icon_path("app_icon.ico")
+    png_path = _resolve_icon_path("app_icon.png")
+    icon = QIcon()
+    if ico_path is not None:
+        icon.addFile(str(ico_path))
+    if png_path is not None:
+        icon.addFile(str(png_path), QSize(256, 256))
+    if not icon.isNull():
+        return icon
+
     pix = QPixmap(64, 64)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    painter.setBrush(QColor("#141413"))
+    painter.setBrush(QColor("#123A2E"))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.drawRoundedRect(4, 4, 56, 56, 12, 12)
-    pen = QPen(QColor("#FAF9F6"), 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap)
-    painter.setPen(pen)
-    # 四角裁切线
-    painter.drawLine(14, 14, 23, 14)
-    painter.drawLine(14, 14, 14, 23)
-    painter.drawLine(50, 14, 41, 14)
-    painter.drawLine(50, 14, 50, 23)
-    painter.drawLine(14, 50, 23, 50)
-    painter.drawLine(14, 50, 14, 41)
-    painter.drawLine(50, 50, 41, 50)
-    painter.drawLine(50, 50, 50, 41)
-    # 中心十字准星
-    painter.drawLine(32, 22, 32, 42)
-    painter.drawLine(22, 32, 42, 32)
+    painter.drawRoundedRect(4, 4, 56, 56, 14, 14)
+    painter.setBrush(QColor("#FFFDF9"))
+    painter.drawRoundedRect(14, 12, 30, 38, 6, 6)
+    painter.setBrush(QColor("#FDE047"))
+    painter.drawEllipse(36, 10, 16, 16)
     painter.end()
     return QIcon(pix)
 
@@ -444,7 +467,8 @@ class PlatformBrowserDialog(QDialog):
 
     def __init__(self, parent=None, initial_key: str = "chaoxing"):
         super().__init__(parent)
-        self.setWindowTitle("CCTR Atelier · 网页登录与题库捕获（学习通 / 雨课堂 / 智慧树 / MOOC）")
+        self.setWindowTitle("知卷 Studio · 多平台网页登录与题库捕获（学习通 / 雨课堂 / 智慧树 / MOOC）")
+        self.setWindowIcon(_build_atelier_icon())
         self.resize(1180, 800)
         self.captured_practices: list[dict] = []
         self._workers: list[QThread] = []
@@ -1045,7 +1069,8 @@ class AiWebAssistantDialog(QDialog):
 
     def __init__(self, parent=None, *, initial_key: str = "qianwen", handoff_info: dict | None = None):
         super().__init__(parent)
-        self.setWindowTitle("CCTR Atelier · 一键自动填入 AI 工作台（就绪后直接按 Enter 回车发送）")
+        self.setWindowTitle("知卷 Studio · 一键自动填入 AI 工作台（就绪后直接按 Enter 回车发送）")
+        self.setWindowIcon(_build_atelier_icon())
         self.resize(1240, 820)
         self._handoff = handoff_info or {}
         self._direct_mode = True
@@ -1421,14 +1446,21 @@ class _AiLoadPracticesWorker(QThread):
 class _AiNoteAnalyzeWorker(QThread):
     done = Signal(str, object, str)
 
-    def __init__(self, note: NoteItem, profile: ModelProfile):
+    def __init__(self, note: NoteItem, profile: ModelProfile, *, use_builtin: bool = False, model_key: str = ""):
         super().__init__()
         self._note = note
         self._profile = profile
+        self._use_builtin = use_builtin
+        self._model_key = model_key
 
     def run(self):
         try:
-            updated = analyze_note_item(self._note, MultimodalModelClient(self._profile))
+            prof = (
+                builtin_ai.get_model_profile(self._model_key, custom_prompt=self._profile.custom_prompt)
+                if self._use_builtin
+                else self._profile
+            )
+            updated = analyze_note_item(self._note, MultimodalModelClient(prof))
             self.done.emit(updated.id, updated, "")
         except Exception as e:
             self.done.emit(self._note.id, None, str(e))
@@ -1559,14 +1591,33 @@ class _AiFusionWorker(QThread):
                 ws = offline_classify_and_fuse(self._questions, self._notes, title=self._title)
                 self.progress.emit(100, "离线考点分类完成")
             elif self._mode == "builtin":
+                eff_key = self._model_key or builtin_ai.default_ready_model_key()
+                notes_work = list(self._notes)
+                # 若含未识图的黑板照片且当前所选为纯文本模型，但本机已装好 VL 图文模型，则先自动用 VL 识图
+                if (
+                    any(n.source_type == "image" and n.image_data_uri and not n.ocr_summary for n in notes_work)
+                    and not BUILTIN_MODELS.get(eff_key, {}).get("vision")
+                ):
+                    vl_key = next((k for k in ("qwen25_vl_3b", "qwen25_vl_7b") if is_model_ready(k)), "")
+                    if vl_key:
+                        self.progress.emit(12, "正在调用本机视觉模型预识别黑板/手写照片…")
+                        vl_prof = builtin_ai.get_model_profile(vl_key, custom_prompt=self._profile.custom_prompt)
+                        vl_client = MultimodalModelClient(vl_prof)
+                        for i_n, n_item in enumerate(notes_work):
+                            if n_item.source_type == "image" and n_item.image_data_uri and not n_item.ocr_summary:
+                                try:
+                                    notes_work[i_n] = analyze_note_item(n_item, vl_client)
+                                except Exception:
+                                    pass
+
                 prof = builtin_ai.get_model_profile(
-                    self._model_key,
+                    eff_key,
                     progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
                     custom_prompt=self._profile.custom_prompt,
                 )
                 ws = ai_classify_and_fuse(
                     self._questions,
-                    self._notes,
+                    notes_work,
                     prof,
                     title=self._title,
                     scenario=self._scenario,
@@ -2239,18 +2290,55 @@ class DesktopBridge(QObject):
         if not note:
             self.aiFusionDone.emit(json.dumps({"ok": False, "error": "未找到该条课堂笔记"}, ensure_ascii=False))
             return
-        prof = save_ai_config(ModelProfile.from_dict(json.loads(cfg_json)))
-        if prof.preset == "builtin_local" or (not prof.api_key and prof.provider == "openai" and builtin_ai.status().get("readyModels")):
-            prof = builtin_ai.get_model_profile(prof.model if prof.preset == "builtin_local" else "")
-        w = _AiNoteAnalyzeWorker(note, prof)
+        try:
+            raw_cfg = json.loads(cfg_json or "{}")
+        except Exception:
+            raw_cfg = {}
+        use_builtin_req = bool(raw_cfg.pop("_useBuiltin", False))
+        req_model_key = str(raw_cfg.pop("_builtinModelKey", "") or "").strip()
+        prof = save_ai_config(ModelProfile.from_dict(raw_cfg))
+
+        use_builtin = use_builtin_req or prof.preset == "builtin_local" or (
+            not prof.api_key and prof.provider == "openai" and bool(builtin_ai.status().get("readyModels"))
+        )
+        chosen_key = req_model_key or (prof.model if prof.preset == "builtin_local" else "") or builtin_ai.default_ready_model_key()
+        if use_builtin:
+            if note.source_type == "image":
+                if not BUILTIN_MODELS.get(chosen_key, {}).get("vision"):
+                    vl_ready = next((k for k in ("qwen25_vl_3b", "qwen25_vl_7b") if is_model_ready(k)), "")
+                    if vl_ready:
+                        chosen_key = vl_ready
+                    else:
+                        self.aiFusionDone.emit(
+                            json.dumps(
+                                {
+                                    "ok": False,
+                                    "error": "识别黑板/手写照片需启用图文模型：请在下方卡片选择『全能图文 · Qwen2.5-VL-3B』一键下载后即可离线识图",
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
+                        return
+            elif not is_model_ready(chosen_key):
+                ready_list = builtin_ai.status().get("readyModels") or []
+                if ready_list:
+                    chosen_key = ready_list[0]
+                else:
+                    self.aiFusionDone.emit(json.dumps({"ok": False, "error": "请先点击『✨ 一键开启内置 AI』完成模型准备"}, ensure_ascii=False))
+                    return
+
+        w = _AiNoteAnalyzeWorker(note, prof, use_builtin=use_builtin, model_key=chosen_key)
 
         def on_done(nid: str, updated, err: str):
+            if use_builtin:
+                self.builtinAiStatusChanged.emit(json.dumps({"ok": True, "status": builtin_ai.status()}, ensure_ascii=False))
             if err or updated is None:
+                self._emit_ai_ws()
                 self.aiFusionDone.emit(json.dumps({"ok": False, "error": err or "解析失败"}, ensure_ascii=False))
                 return
             self._ai_ws.notes = [updated if n.id == nid else n for n in self._ai_ws.notes]
             self._emit_ai_ws()
-            self.aiFusionDone.emit(json.dumps({"ok": True, "loadedOnly": True, "message": f"已完成笔记「{updated.title}」的多模态识别"}, ensure_ascii=False))
+            self.aiFusionDone.emit(json.dumps({"ok": True, "loadedOnly": True, "message": f"已完成笔记「{updated.title}」的智能提炼"}, ensure_ascii=False))
 
         w.done.connect(on_done)
         self._keep_worker(w)
@@ -2740,7 +2828,7 @@ class DesktopBridge(QObject):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("CCTR Atelier · 融智云考印务工作台")
+        self.setWindowTitle("知卷 · AI 备考工坊")
         self.setWindowIcon(_build_atelier_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint

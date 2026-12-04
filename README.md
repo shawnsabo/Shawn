@@ -1,4 +1,4 @@
-# 融智导出 Studio · 统一桌面端与安卓端题库无损导出套件
+# 知卷 · AI 备考工坊 (ZhiJuan Studio) · 全平台题库抓取与内置 AI 讲义套件
 
 > 桌面端（Windows PySide6 + Chromium/Edge + QtWebEngine）与安卓端（Kotlin Jetpack Compose）统一排版管线  
 > 离线验证码 OCR · 全量分页完整性核对 · A4 10.5pt 统一字号与公式等比排版

@@ -205,7 +205,7 @@ def test_offline_fusion_and_customizable_bundle_exports_and_reload(tmp_path: Pat
 
     # 3) 验证分考点 Markdown 讲义
     md_text = by_ext[".md"].read_text(encoding="utf-8")
-    assert "课堂笔记与考点精要" in md_text and "fs >= 2B" in md_text
+    assert "课堂笔记与考点精要" in md_text and ("fs ≥ 2B" in md_text or "fs >= 2B" in md_text)
 
     # 4) 验证分考点 ZIP 与 SHA-256 清单
     with zipfile.ZipFile(str(by_ext[".zip"]), "r") as zf:
@@ -362,7 +362,7 @@ def test_material_preprocessing_cleans_extracts_and_budgets(monkeypatch, tmp_pat
 
     ext = ak._extract_note_structure(cleaned)
     assert ext["suggested_topic"] == "第三章 采样定理与信道容量"
-    assert any("fs >= 2B" in f for f in ext["formulas"])
+    assert any("fs ≥ 2B" in f or "fs >= 2B" in f for f in ext["formulas"])
     assert any("C = B" in f for f in ext["formulas"])
     assert any("避免混叠失真" in kp for kp in ext["key_points"])
 
@@ -579,6 +579,58 @@ def test_algorithm_keyphrases_tfidf_near_dup_clustering_and_scenarios(monkeypatc
         pack = ak.build_workbench_handoff_pack(ws_cluster, scenario=sc_key)
         assert pack["scenario"] == sc_key
         assert ak.PROMPT_SCENARIO_PRESETS[sc_key]["instruction"][:10] in pack["prompt_text"]
+
+
+def test_multi_topic_blackboard_ocr_formula_scoping_and_brand_icon():
+    # 1. 公式美化与子句级语义去重（消除 f_s ≥ 2f_m / fs >= 2fm 及带编号前缀的重复公式）
+    deduped = ak._dedupe_math_formulas(
+        [
+            "f_s >= 2f_m",
+            "T_s = 1/(2f_m)",
+            "1. 奈奎斯特采样：fs >= 2fm, Ts_max = 1/(2fm)",
+            "Ts_max = 1/(2f_m)",
+        ]
+    )
+    assert deduped == ["f_s ≥ 2f_m", "T_s = 1/(2f_m)"]
+
+    # 2. 跨章节全局黑板图片 OCR 自动拆条并按专题精准隔离公式，杜绝跨章串公式
+    qs = [
+        Question(id="q1", question_type="单选题", subject_html="<p>奈奎斯特采样定理最小采样频率 fs 为多少</p>", answer="8 kHz", has_options=False, options=[], subject_name="信号", chapter_name="奈奎斯特采样定理"),
+        Question(id="q2", question_type="单选题", subject_html="<p>时域卷积对应傅里叶变换频域乘积 X(jω)H(jω)</p>", answer="频域乘积", has_options=False, options=[], subject_name="信号", chapter_name="傅里叶变换与卷积"),
+        Question(id="q3", question_type="单选题", subject_html="<p>香农公式信道容量 C = B log2(1+S/N) 计算</p>", answer="30 kbps", has_options=False, options=[], subject_name="信号", chapter_name="香农公式与信道容量"),
+    ]
+    board = ak.NoteItem(
+        id="nb1",
+        title="classroom_blackboard",
+        source_type="image",
+        raw_text="",
+        image_data_uri="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        ocr_summary=(
+            "# 考前重点板书\n"
+            "1. 奈奎斯特采样：fs >= 2fm, Ts_max = 1/(2fm)\n"
+            "2. 时频卷积：x(t)*h(t) <-> X(jω)·H(jω)\n"
+            "3. 香农公式：C = B·log2(1 + S/N)"
+        ),
+        formulas=[
+            "fs >= 2fm, Ts_max = 1/(2fm)",
+            "x(t)*h(t) <-> X(jω)·H(jω)",
+            "C = B·log2(1 + S/N)",
+        ],
+    )
+    ws = ak.offline_classify_and_fuse(qs, [board], title="跨章板书测试")
+    assert len(ws.topics) == 3
+    t_sampling = next(t for t in ws.topics if "采样" in t.name)
+    assert any("2fm" in f for f in t_sampling.formulas)
+    assert all("X(jω)" not in f and "log2" not in f for f in t_sampling.formulas)
+
+    # 3. 校验「知卷 · AI 备考工坊」高清多尺寸图标资源存在且可加载
+    from cctr_export.ui.studio_web import _resolve_icon_path
+
+    ico_p = _resolve_icon_path("app_icon.ico")
+    png_p = _resolve_icon_path("app_icon.png")
+    assert ico_p is not None and ico_p.stat().st_size > 10000
+    assert png_p is not None and png_p.stat().st_size > 10000
+
 
 
 

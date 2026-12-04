@@ -1,4 +1,4 @@
-/* CCTR Atelier Pro Desktop Studio · Modular State & Event Delegation */
+/* ZhiJuan Studio (知卷 · AI 备考工坊) · Modular State & Event Delegation */
 'use strict';
 
 const Store = {
@@ -984,6 +984,28 @@ function syncTopicsToPython() {
   }
 }
 
+function flushTopicEditorFields() {
+  const tp = (Store.aiWorkspace.topics || [])[Store.activeAiTopicIdx];
+  if (!tp) return false;
+  let dirty = false;
+  document.querySelectorAll('#aiTopicInspector [data-topic-field]').forEach(el => {
+    const field = el.dataset.topicField;
+    if (!field) return;
+    if (field === 'formulas') {
+      const next = el.value.split('\n').map(x => x.trim()).filter(Boolean);
+      if (JSON.stringify(tp.formulas || []) !== JSON.stringify(next)) {
+        tp.formulas = next;
+        dirty = true;
+      }
+    } else if (tp[field] !== el.value) {
+      tp[field] = el.value;
+      dirty = true;
+    }
+  });
+  if (dirty) syncTopicsToPython();
+  return dirty;
+}
+
 /* ── Global Delegated Click / Change Listeners ─────────── */
 function bindGlobalUIEvents() {
   document.addEventListener('click', e => {
@@ -1230,9 +1252,17 @@ function bindGlobalUIEvents() {
       case 'analyze-note': {
         const n = (Store.aiWorkspace.notes || [])[Number(actEl.dataset.idx)];
         if (n && Store.bridge) {
+          actEl.disabled = true;
+          actEl.textContent = '识别中…';
           qs('aiProgTrack').classList.add('show');
-          qs('aiProgMsg').textContent = '正在调用大模型识别该笔记/板书…';
-          Store.bridge.analyzeSingleAiNote(n.id, JSON.stringify(collectAiProfile()));
+          qs('aiProgMsg').textContent = '正在调用 AI 识别该笔记/板书…';
+          showToast(`正在用 AI 识别提炼「${n.title}」…`);
+          const cfg = {
+            ...collectAiProfile(),
+            _useBuiltin: Store.aiMode === 'builtin',
+            _builtinModelKey: Store.selectedBuiltinModel || '',
+          };
+          Store.bridge.analyzeSingleAiNote(n.id, JSON.stringify(cfg));
         }
         break;
       }
@@ -1393,16 +1423,20 @@ function bindGlobalUIEvents() {
         }
         break;
       case 'select-topic':
+        flushTopicEditorFields();
         Store.activeAiTopicIdx = Number(actEl.dataset.idx);
         Store.aiEditMode = false;
         renderAiTopicListOnly();
         renderTopicInspector();
         break;
       case 'toggle-topic-edit':
+        if (Store.aiEditMode) flushTopicEditorFields();
         Store.aiEditMode = !Store.aiEditMode;
+        renderAiTopicListOnly();
         renderTopicInspector();
         break;
       case 'add-custom-topic':
+        flushTopicEditorFields();
         Store.aiWorkspace.topics = Store.aiWorkspace.topics || [];
         Store.aiWorkspace.topics.push({
           id: `tp_custom_${Date.now()}`,
@@ -1419,6 +1453,7 @@ function bindGlobalUIEvents() {
         renderAiWorkspace();
         break;
       case 'merge-selected-topic': {
+        flushTopicEditorFields();
         const topics = Store.aiWorkspace.topics || [];
         if (topics.length < 2) return showToast('至少需要 2 个考点才可合并');
         const cur = topics[Store.activeAiTopicIdx];
@@ -1430,6 +1465,7 @@ function bindGlobalUIEvents() {
         if (cur.summary_md) target.summary_md = [target.summary_md, cur.summary_md].filter(Boolean).join('\n\n');
         topics.splice(Store.activeAiTopicIdx, 1);
         Store.activeAiTopicIdx = Math.min(targetIdx, topics.length - 1);
+        Store.aiEditMode = false;
         syncTopicsToPython();
         renderAiWorkspace();
         showToast(`已合并到「${target.name}」`);
@@ -1437,6 +1473,7 @@ function bindGlobalUIEvents() {
       }
       case 'export-ai-bundle': {
         if (!Store.bridge) break;
+        flushTopicEditorFields();
         const outputs = Array.from(document.querySelectorAll('.ai-out-chk:checked')).map(el => el.value);
         if (!outputs.length) return showToast('请至少勾选一种要导出的成品格式');
         qs('aiExportBtn').disabled = true;
@@ -1559,7 +1596,7 @@ function initBridge() {
 
     b.getInitialState(raw => {
       const s = JSON.parse(raw);
-      if (s.version && qs('appVersionTag')) qs('appVersionTag').textContent = `PRO STUDIO · V${s.version}`;
+      if (s.version && qs('appVersionTag')) qs('appVersionTag').textContent = `ZHIJUAN STUDIO · V${s.version}`;
       applyTheme(!!s.darkMode);
       applyExportDirUI(s.exportDir || '');
       Store.savedAccounts = s.savedAccounts || [];
@@ -1731,6 +1768,7 @@ function initBridge() {
         const res = JSON.parse(raw);
         if (!res.ok) {
           qs('aiProgMsg').textContent = `✗ ${res.error || '失败'}`;
+          renderAiWorkspace();
           showToast(res.error || '操作失败');
           return;
         }

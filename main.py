@@ -1,4 +1,4 @@
-"""CCTRCloud Export Desktop - 入口"""
+"""知卷 · AI 备考工坊 (ZhiJuan Studio) - 桌面端入口"""
 from __future__ import annotations
 
 import os
@@ -47,7 +47,7 @@ def _report_fatal(exc_type, exc_value, exc_tb, *, source: str = "主线程") -> 
     log_path = _write_crash_log(f"未捕获异常 ({source})", tb_text)
     log_hint = f"\n\n详细日志已保存至:\n{log_path}" if log_path else ""
     _show_fatal_dialog(
-        "融智云考 · 印务台 启动/运行异常",
+        "知卷 · AI 备考工坊 启动/运行异常",
         f"程序遇到未处理错误（{source}）：\n{exc_value}{log_hint}",
     )
 
@@ -163,13 +163,24 @@ def main():
         from PySide6.QtWidgets import QApplication
         from cctr_export.core.database import init_db
         from cctr_export.ui import MainWindow
+        from cctr_export.ui.studio_web import _build_atelier_icon
+
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ZhiJuan.Studio.Desktop.5")
+            except Exception:
+                pass
 
         QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
         app = QApplication(sys.argv)
         # 校园网与国内教育平台直连优先，避免本地 Clash/VPN 系统代理破坏 TLS 握手导致内置浏览器白屏
         QNetworkProxyFactory.setUseSystemConfiguration(False)
         QNetworkProxy.setApplicationProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
-        app.setApplicationName("CCTRCloud Export Studio")
+        app.setApplicationName("ZhiJuan Studio")
+        app.setApplicationDisplayName("知卷 · AI 备考工坊")
+        app.setWindowIcon(_build_atelier_icon())
         app.setStyle("Fusion")
         app.setFont(QFont("Microsoft YaHei UI", 10))
         init_db()

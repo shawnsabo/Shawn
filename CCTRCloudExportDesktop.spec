@@ -4,8 +4,12 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
 _BUILD_MODE = os.environ.get('CCTR_BUILD_MODE', 'onefile').strip().lower()
+_ICON_PATH = 'cctr_export/ui/assets/app_icon.ico'
 
-datas = [('cctr_export/ui/web', 'cctr_export/ui/web')]
+datas = [
+    ('cctr_export/ui/web', 'cctr_export/ui/web'),
+    ('cctr_export/ui/assets', 'cctr_export/ui/assets'),
+]
 binaries = []
 hiddenimports = [
     'socksio',
@@ -171,6 +175,7 @@ if _BUILD_MODE == 'onedir':
         [],
         exclude_binaries=True,
         name='CCTRCloudExportDesktop',
+        icon=_ICON_PATH,
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
@@ -200,6 +205,7 @@ else:
         a.datas,
         [],
         name='CCTRCloudExportDesktop',
+        icon=_ICON_PATH,
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,

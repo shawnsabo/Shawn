@@ -20,10 +20,11 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 
 $uninstallCs = Join-Path $root "desktop\installer\UninstallApp.cs"
 $setupCs = Join-Path $root "desktop\installer\SetupApp.cs"
+$iconPath = Join-Path $root "cctr_export\ui\assets\app_icon.ico"
 $uninstallExe = Join-Path $stage "Uninstall.exe"
 
 Write-Host "=== 1/3 编译轻量独立卸载程序 Uninstall.exe ==="
-& $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /out:$uninstallExe `
+& $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /out:$uninstallExe "/win32icon:$iconPath" `
     /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
     $uninstallCs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -50,7 +51,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "=== 3/3 编译轻量高速一键安装包 CCTRCloudExportSetup.exe ==="
 $setupOut = Join-Path $root "成品\CCTRCloudExportSetup.exe"
-& $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /out:$setupOut `
+& $csc /nologo /codepage:65001 /optimize+ /platform:x64 /target:winexe /out:$setupOut "/win32icon:$iconPath" `
     /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:Microsoft.CSharp.dll `
     "/resource:$appTarXz,app.tar.xz" "/resource:$uninstallGz,uninstall.gz" `
     $setupCs

@@ -699,7 +699,58 @@ def prettify_math_text(text: str) -> str:
     s = re.sub(r"_(?:\{([0-9]+)\}|([0-9]))(?![0-9])", lambda m: (m.group(1) or m.group(2)).translate(_SUBSCRIPT_MAP), s)
     s = re.sub(r"_\{([^{}]+)\}", r"_\1", s)
     s = re.sub(r"\^\{([^{}]+)\}", r"^(\1)", s)
+    s = s.replace("<->", "↔").replace(">=", "≥").replace("<=", "≤")
+    s = re.sub(r"(?<![<=\-])->(?![>])", "→", s)
     return s
+
+
+def _formula_clause_keys(formula: str) -> list[str]:
+    """提取公式中每个子等式/不等式的规范化签名，用于消除 f_s ≥ 2f_m 与 fs >= 2fm、T_s 与 Ts_max 等同义重复。"""
+    cf = prettify_math_text(formula)
+    cf_clean = re.sub(r"\[[^\]]*\]", "", cf)
+    parts = [p.strip() for p in re.split(r"[;；,，]+", cf_clean) if p.strip()]
+    keys: list[str] = []
+    for p in parts:
+        if not re.search(r"[=≈≥≤↔⇔∝→<>]", p):
+            continue
+        k = p.lower()
+        k = k.replace("₀", "0").replace("₁", "1").replace("₂", "2")
+        k = re.sub(r"_(?:max|min)\b", "", k)
+        k = re.sub(r"(?:max|min)\b", "", k)
+        k = re.sub(r"[\s()_·*]+", "", k)
+        if len(k) >= 3:
+            keys.append(k)
+    if not keys:
+        fallback = re.sub(r"[\s()_·*]+", "", cf_clean.lower())
+        if len(fallback) >= 3:
+            keys.append(fallback)
+    return keys
+
+
+def _dedupe_math_formulas(raw_formulas: list[str], limit: int = 8) -> list[str]:
+    """对同一考点下的公式列表进行美化、合法性过滤与子句级语义去重。"""
+    out: list[str] = []
+    covered_clauses: set[str] = set()
+    for raw_f in raw_formulas:
+        cf = prettify_math_text(str(raw_f or "").strip())
+        cf = re.sub(r"^(?:\d{1,2}[\.、\)]\s*)?[\u4e00-\u9fffA-Za-z\s]{1,12}[:：]\s*", "", cf).strip()
+        if not (3 <= len(cf) <= 90) or not re.search(r"[=≈≥≤↔⇔∝→<>]", cf):
+            continue
+        if sum(1 for c in cf if "\u4e00" <= c <= "\u9fff") > 12:
+            continue
+        ckeys = _formula_clause_keys(cf)
+        if not ckeys:
+            continue
+        if all(
+            ck in covered_clauses or any((ck in ex or ex in ck) and min(len(ck), len(ex)) >= 5 for ex in covered_clauses)
+            for ck in ckeys
+        ):
+            continue
+        out.append(cf)
+        covered_clauses.update(ckeys)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _render_inline_md(text: str) -> str:
@@ -1016,14 +1067,15 @@ def analyze_note_item(note: NoteItem, client: MultimodalModelClient) -> NoteItem
     """使用多模态模型识别课堂板书图片或提炼长文笔记的核心考点与公式。"""
     extra_hint = f"\n用户附加要求：{client.profile.custom_prompt}" if client.profile.custom_prompt else ""
     if note.source_type == "image" and note.image_data_uri:
+        compact_uri = _downscale_image_data_uri(note.image_data_uri, max_edge=1024)
         prompt = (
             f"请仔细识别这张课堂板书/手写笔记图片（标题：{note.title}）中的全部文字、数学/专业公式、图示要点与重点标注。"
-            f"{extra_hint}\n请严格只输出一个 JSON 对象，格式如下：\n"
+            f"{extra_hint}\n请严格只输出一个 JSON 对象（数学符号直接用 ≥、≤、×、ω、π、→）：\n"
             '{"suggested_topic": "建议归属的核心考点名称（10字以内）", '
             '"summary_md": "结构化整理后的完整笔记精要（Markdown，公式保留清晰写法）", '
             '"key_points": ["要点1", "要点2"], "formulas": ["公式或定义1"]}'
         )
-        raw = client.chat(prompt, image_data_uri=note.image_data_uri, timeout=120.0)
+        raw = client.chat(prompt, image_data_uri=compact_uri, timeout=120.0)
     else:
         body_text = (note.raw_text or "").strip()
         if not body_text:
@@ -1036,19 +1088,19 @@ def analyze_note_item(note: NoteItem, client: MultimodalModelClient) -> NoteItem
             '"key_points": ["要点1", "要点2"], "formulas": ["公式1"]}\n\n'
             f"【笔记正文】\n{excerpt}"
         )
-        raw = client.chat(prompt, timeout=90.0)
+        raw = client.chat(prompt, timeout=90.0, json_mode=True)
 
     try:
         obj = _extract_json_from_llm(raw)
         if isinstance(obj, dict):
-            note.suggested_topic = str(obj.get("suggested_topic") or note.suggested_topic or note.title).strip()
-            note.ocr_summary = str(obj.get("summary_md") or raw).strip()
-            note.key_points = [str(x).strip() for x in (obj.get("key_points") or []) if str(x).strip()]
-            note.formulas = [str(x).strip() for x in (obj.get("formulas") or []) if str(x).strip()]
+            note.suggested_topic = prettify_math_text(str(obj.get("suggested_topic") or note.suggested_topic or note.title).strip())
+            note.ocr_summary = prettify_math_text(str(obj.get("summary_md") or raw).strip())
+            note.key_points = [prettify_math_text(str(x).strip()) for x in (obj.get("key_points") or []) if str(x).strip()]
+            note.formulas = [prettify_math_text(str(x).strip()) for x in (obj.get("formulas") or []) if str(x).strip()]
             return note
     except Exception:
         pass
-    note.ocr_summary = raw
+    note.ocr_summary = prettify_math_text(raw)
     note.suggested_topic = note.suggested_topic or note.title
     return note
 
@@ -1619,19 +1671,20 @@ def preprocess_workspace_materials(workspace: KnowledgeWorkspace) -> dict:
 _SECTION_SPLIT_HEAD_RE = re.compile(
     r"^(?:#{1,3}\s+(.+)|((?:第[一二三四五六七八九十\d]+[章节讲课部分]|专题[一二三四五六七八九十\d]+)\s*[:：·\s]*.+))$"
 )
+_NUMBERED_POINT_HEAD_RE = re.compile(r"^\d{1,2}[\.、\)]\s*([^:：]{2,20})[:：]\s*(.+)$")
 
 
 def _split_note_sections(note: NoteItem) -> list[dict]:
-    """将多讲/多章节的整份课堂讲义拆分为独立的知识小节，避免跨章节公式与摘要互相污染。"""
-    txt = (note.raw_text or "").strip()
+    """将多讲/多章节讲义或跨章节板书 OCR 拆分为独立的知识小节，避免跨章节公式与摘要互相污染。"""
+    txt = (note.raw_text or note.ocr_summary or "").strip()
     if not txt:
         return [
             {
                 "note_id": note.id,
                 "note_title": note.title,
                 "heading": note.suggested_topic or note.title,
-                "body": (note.ocr_summary or "").strip(),
-                "formulas": [prettify_math_text(f) for f in (note.formulas or [])[:8]],
+                "body": "",
+                "formulas": _dedupe_math_formulas(list(note.formulas or []), limit=8),
                 "key_points": list(note.key_points or [])[:8],
             }
         ]
@@ -1643,14 +1696,25 @@ def _split_note_sections(note: NoteItem) -> list[dict]:
         s = ln.strip()
         m = _SECTION_SPLIT_HEAD_RE.match(s) if s else None
         if m:
-            if cur_lines:
+            if cur_lines and any(x.strip() for x in cur_lines):
                 raw_secs.append((cur_head, cur_lines))
             cur_head = (m.group(1) or m.group(2) or s).strip()[:42]
             cur_lines = []
         else:
             cur_lines.append(ln)
-    if cur_lines:
+    if cur_lines and any(x.strip() for x in cur_lines):
         raw_secs.append((cur_head, cur_lines))
+
+    # 若整份笔记（如全章重点板书 OCR）只有一个总标题，但内部包含多条「1. 主题：内容」编号条目，则按条目拆分为独立语义块
+    if len(raw_secs) <= 1:
+        numbered_secs: list[tuple[str, list[str]]] = []
+        for ln in txt.splitlines():
+            s = ln.strip()
+            mp = _NUMBERED_POINT_HEAD_RE.match(s) if s else None
+            if mp:
+                numbered_secs.append((mp.group(1).strip(), [s]))
+        if len(numbered_secs) >= 2:
+            raw_secs = numbered_secs
 
     if len(raw_secs) <= 1:
         ext = _extract_note_structure(txt)
@@ -1660,7 +1724,7 @@ def _split_note_sections(note: NoteItem) -> list[dict]:
                 "note_title": note.title,
                 "heading": cur_head,
                 "body": (note.ocr_summary or ext["digest"] or txt)[:900],
-                "formulas": list(dict.fromkeys([*(prettify_math_text(f) for f in (note.formulas or [])), *ext["formulas"]]))[:8],
+                "formulas": _dedupe_math_formulas([*(note.formulas or []), *ext["formulas"]], limit=8),
                 "key_points": list(dict.fromkeys([*(note.key_points or []), *ext["key_points"]]))[:8],
             }
         ]
@@ -1799,11 +1863,35 @@ def offline_classify_and_fuse(questions: list[Question], notes: list[NoteItem], 
                 name=tname,
                 importance=imp,
                 summary_md="\n\n".join(summary_lines),
-                formulas=list(dict.fromkeys(prettify_math_text(f) for f in formulas if f.strip()))[:8],
+                formulas=_dedupe_math_formulas(formulas, limit=8),
                 note_ids=matched_note_ids,
                 question_ids=[q.id for q in q_list],
             )
         )
+
+    # 若存在跨章节全局板书提取出的 note.formulas，将每条公式精准路由至语义最匹配的专题，杜绝跨章串公式
+    if len(topics) >= 2 and notes:
+        q_lookup = {q.id: q for q in items}
+        topic_cands = [
+            (
+                tp.id,
+                tp.name,
+                " ".join(
+                    f"{html_to_plain_text(q_lookup[qid].subject_html)[:140]} {html_to_plain_text(q_lookup[qid].answer)[:60]}"
+                    for qid in tp.question_ids[:10]
+                    if qid in q_lookup
+                )
+                + " "
+                + tp.summary_md[:300],
+            )
+            for tp in topics
+        ]
+        tp_by_id = {tp.id: tp for tp in topics}
+        for n in notes:
+            for nf in (n.formulas or []):
+                best_tid, f_sim = _tfidf_match_best(prettify_math_text(nf), topic_cands)
+                if best_tid and f_sim >= 0.05 and best_tid in tp_by_id:
+                    tp_by_id[best_tid].formulas = _dedupe_math_formulas([*tp_by_id[best_tid].formulas, nf], limit=8)
 
     return KnowledgeWorkspace(
         title=title,
@@ -1909,7 +1997,7 @@ def ai_classify_and_fuse(
             scoped_formulas = "；".join(tp.formulas[:5])
             prompt = (
                 f"{sc_cfg['role']}（模式：{sc_cfg['label']}）。\n"
-                f"请严格围绕当前唯一考点《{tp.name}》（共 {len(tp.question_ids)} 题）撰写考前精讲，严禁混入其他章节概念或编造题干未出现的结论！{sc_cfg['instruction']}{extra_hint}\n"
+                f"请严格围绕当前唯一考点《{tp.name}》（共 {len(tp.question_ids)} 题）撰写考前精讲，严禁混入其他章节概念或编造题干未出现的结论，严格保持「最小/最低」与「最大/最高」及不等号方向与讲义真题完全一致！{sc_cfg['instruction']}{extra_hint}\n"
                 "summary_md 请用清晰的分点 Markdown（包含 `- **核心原理**：...`、`- **解题抓手**：...`、`- **高频避坑**：...`，共 140~320 字）。\n"
                 '请严格只输出一个 JSON 对象（数学符号直接用 ≥、≤、×、ω、π、→ 或纯文本表达式，不要使用反斜杠转义）：\n'
                 '{"name": "精准考点标题(6~18字)", "importance": "核心高频|重要掌握|基础了解", '
@@ -1944,19 +2032,10 @@ def ai_classify_and_fuse(
                     if len(cand_sum) >= 20 and not cand_sum.lstrip().startswith("{"):
                         tp.summary_md = cand_sum
                     if isinstance(obj.get("formulas"), list) and obj["formulas"]:
-                        merged_fs: list[str] = []
-                        seen_fk: set[str] = set()
-                        for raw_f in [*(tp.formulas or []), *(str(x).strip() for x in obj["formulas"])]:
-                            cf = prettify_math_text(raw_f)
-                            if not (3 <= len(cf) <= 80) or not re.search(r"[=≈≥≤↔⇔∝<>]", cf):
-                                continue
-                            if sum(1 for c in cf if "\u4e00" <= c <= "\u9fff") > 10:
-                                continue
-                            fk = re.sub(r"[\s()_·*]+", "", cf.lower())
-                            if fk not in seen_fk:
-                                seen_fk.add(fk)
-                                merged_fs.append(cf)
-                        tp.formulas = merged_fs[:8]
+                        tp.formulas = _dedupe_math_formulas(
+                            [*(tp.formulas or []), *(str(x).strip() for x in obj["formulas"])],
+                            limit=8,
+                        )
             except Exception:
                 if raw_out.strip():
                     m_sum = re.search(r'"summary_md"\s*:\s*"((?:[^"\\]|\\.)+)"', raw_out)

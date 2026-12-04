@@ -12,7 +12,7 @@ namespace CCTRCloudSetup
 {
     internal static class SetupProgram
     {
-        private const string AppDisplayName = "融智云考 · 印务台";
+        private const string AppDisplayName = "知卷 · AI 备考工坊";
         private const string AppVersion = "5.5.0";
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
 
@@ -401,7 +401,7 @@ namespace CCTRCloudSetup
             {
                 key.SetValue("DisplayName", AppDisplayName);
                 key.SetValue("DisplayVersion", AppVersion);
-                key.SetValue("Publisher", "CCTRCloud Export");
+                key.SetValue("Publisher", "ZhiJuan Studio");
                 key.SetValue("InstallLocation", installDir);
                 key.SetValue("DisplayIcon", desktopExe);
                 key.SetValue("UninstallString", "\"" + uninstallExe + "\" --uninstall");
@@ -439,7 +439,8 @@ namespace CCTRCloudSetup
 
             public SetupForm(string defaultDir)
             {
-                Text = "融智云考 · 印务台 v" + AppVersion + " 安装程序";
+                Text = "知卷 · AI 备考工坊 v" + AppVersion + " 安装程序";
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
                 Size = new Size(600, 490);
                 StartPosition = FormStartPosition.CenterScreen;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -451,11 +452,11 @@ namespace CCTRCloudSetup
                 {
                     Location = new Point(0, 0),
                     Size = new Size(600, 76),
-                    BackColor = Color.FromArgb(20, 20, 19),
+                    BackColor = Color.FromArgb(14, 38, 32),
                 };
                 var lblTitle = new Label
                 {
-                    Text = "融智云考 · 印务台 安装向导",
+                    Text = "知卷 · AI 备考工坊 安装向导",
                     Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold),
                     ForeColor = Color.FromArgb(250, 249, 246),
                     Location = new Point(22, 13),

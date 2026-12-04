@@ -11,7 +11,7 @@ namespace CCTRCloudSetup
     internal static class UninstallProgram
     {
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
-        private const string AppDisplayName = "融智云考 · 印务台";
+        private const string AppDisplayName = "知卷 · AI 备考工坊";
 
         [STAThread]
         private static int Main(string[] args)
@@ -192,7 +192,8 @@ namespace CCTRCloudSetup
             public UninstallForm(string installDir)
             {
                 _installDir = installDir;
-                Text = "卸载 - 融智云考 · 印务台";
+                Text = "卸载 - 知卷 · AI 备考工坊";
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
                 Size = new Size(520, 350);
                 StartPosition = FormStartPosition.CenterScreen;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -202,7 +203,7 @@ namespace CCTRCloudSetup
 
                 var lblTitle = new Label
                 {
-                    Text = "确认卸载「融智云考 · 印务台」",
+                    Text = "确认卸载「知卷 · AI 备考工坊」",
                     Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold),
                     ForeColor = Color.FromArgb(20, 20, 19),
                     Location = new Point(22, 18),

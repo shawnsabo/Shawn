@@ -142,8 +142,9 @@ body.maximized .resize-edge { display: none; }
   border-bottom: 1px solid var(--line);
 }
 .brand-mark { width: 22px; height: 22px; color: var(--ink); flex-shrink: 0; }
+.brand-mark-img { width: 32px; height: 32px; flex-shrink: 0; display: block; object-fit: contain; filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.14)); }
 .sb-brand-title { font-size: 13.5px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; }
-.sb-brand-sub { font-family: var(--mono); font-size: 9.5px; color: var(--ink-3); letter-spacing: 0.06em; }
+.sb-brand-sub { font-family: var(--mono); font-size: 9.5px; color: var(--ink-3); letter-spacing: 0.03em; white-space: nowrap; }
 
 .sb-section-lbl {
   font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--ink-3);
@@ -220,6 +221,8 @@ body.maximized .resize-edge { display: none; }
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 22px 24px;
   box-shadow: var(--shadow-sheet); display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap;
 }
+.hero-lead { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.hero-brand-icon { width: 52px; height: 52px; flex-shrink: 0; object-fit: contain; filter: drop-shadow(0 4px 10px rgba(14, 38, 32, 0.18)); }
 .hero-banner h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 5px; }
 .hero-banner p { font-size: 13px; color: var(--ink-2); max-width: 600px; }
 .hero-stats { display: flex; gap: 10px; flex-wrap: wrap; }
