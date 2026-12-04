@@ -279,7 +279,7 @@ def test_ensure_running_stderr_log_on_early_exit(monkeypatch, tmp_path: Path):
     fake_exe = tmp_path / ".cctr_export" / "ai_runtime" / "bin" / "llama-server.exe"
     fake_exe.parent.mkdir(parents=True, exist_ok=True)
     fake_exe.write_bytes(b"MZ")
-    fake_model = tmp_path / ".cctr_export" / "ai_runtime" / "models" / "qwen25_1.5b" / "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    fake_model = tmp_path / ".cctr_export" / "ai_runtime" / "models" / "qwen3_1.7b" / "Qwen3-1.7B-Q4_K_M.gguf"
     fake_model.parent.mkdir(parents=True, exist_ok=True)
     fake_model.write_bytes(b"0" * 1_100_000)
 
@@ -298,7 +298,7 @@ def test_ensure_running_stderr_log_on_early_exit(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(ba.subprocess, "Popen", lambda *a, **kw: _EarlyExitProc(kw["stderr"]))
     mgr = ba.BuiltinAiManager()
     with pytest.raises(RuntimeError, match="bad flag"):
-        mgr.ensure_running("qwen25_1.5b")
+        mgr.ensure_running("qwen3_1.7b")
 
 
 def test_win32_job_object_kills_background_child_on_parent_hard_crash():
@@ -360,3 +360,40 @@ def test_win32_job_object_kills_background_child_on_parent_hard_crash():
         assert _pid_alive(child_pid) is False, f"Child process {child_pid} leaked after parent hard kill!"
     finally:
         pg.terminate_process_tree(parent, timeout=1.0)
+
+
+def test_latex_json_repair_section_isolation_and_variant_sanity():
+    # 1. Unescaped LaTeX backslashes inside LLM JSON (\ge, \frac, \times, \omega, \()
+    raw_llm = '{"name": "傅里叶尺度变换", "summary_md": "公式为 \\( x(at) \\leftrightarrow \\frac{1}{|a|} X(j\\frac{\\omega}{a}) \\)，且 f_s \\ge 2 \\times f_m\\n第二行"}'
+    parsed = ak._extract_json_from_llm(raw_llm)
+    assert parsed["name"] == "傅里叶尺度变换"
+    pretty = ak.prettify_math_text(parsed["summary_md"])
+    assert "1/|a|" in pretty and "≥" in pretty and "×" in pretty
+
+    html = ak.render_markdown_to_html("### 标题\n- **核心原理**：`fs >= 2fm`")
+    assert "<div class='md-h'>" in html
+    assert "<strong>核心原理</strong>" in html
+    assert "**" not in html and "###" not in html
+
+    # 2. Multi-section lecture notes isolate formulas per topic & route '全部题目' uncategorized questions
+    qs = [
+        Question(id="s1", question_type="单选题", subject_html="采样定理最小采样频率 fs 与 fm 关系", answer="A", has_options=True, is_choice=True, options=[Option(True, "fs >= 2fm"), Option(False, "fs = fm")], chapter_name="第一章 采样定理"),
+        Question(id="s2", question_type="填空题", subject_html="信号 cos(600πt) 的奈奎斯特采样间隔 Ts", answer="1/600 s", has_options=False, is_choice=False, options=[], chapter_name="全部题目"),
+        Question(id="s3", question_type="计算题", subject_html="高斯白噪声信道带宽 B=3kHz，信噪比 S/N=15，求香农信道容量 C", answer="12 kbps", has_options=False, is_choice=False, options=[], chapter_name="第二章 香农公式"),
+    ]
+    multi_note = ak.NoteItem(
+        id="mn1",
+        title="串讲讲义",
+        source_type="md",
+        raw_text="# 第一讲 采样定理\n公式：$f_s \\ge 2f_m$\n\n# 第二讲 香农公式\n公式：$C = B \\log_2(1 + S/N)$",
+    )
+    ws = ak.offline_classify_and_fuse(qs, [multi_note])
+    assert len(ws.topics) == 2
+    t1, t2 = ws.topics[0], ws.topics[1]
+    assert set(t1.question_ids) == {"s1", "s2"}
+    assert any("2f_m" in f for f in t1.formulas) and not any("log" in f for f in t1.formulas)
+    assert any("log" in f for f in t2.formulas) and not any("2f_m" in f for f in t2.formulas)
+
+    # 3. Deterministic variant math/question sanity guard
+    assert ak._is_sane_variant("若采样频率 fs=300 Hz，会发生什么？", "300 Hz", ["200 Hz", "400 Hz"], "300 Hz < 2 × 100 = 200 Hz") is False
+    assert ak._is_sane_variant("某信号最高频率 fm=6 kHz，最小采样频率 fs 为多少？", "12 kHz", ["6 kHz", "3 kHz", "24 kHz"], "由 fs ≥ 2fm = 2 × 6 = 12 kHz") is True

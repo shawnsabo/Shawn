@@ -61,6 +61,69 @@ function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
+function prettifyMathJs(s) {
+  let out = String(s || '');
+  if (!out) return '';
+  out = out.replace(/\\\(\s*/g, '').replace(/\s*\\\)/g, '').replace(/\\\[\s*/g, '').replace(/\s*\\\]/g, '');
+  out = out.replace(/\$\$([^$]+)\$\$/g, '$1').replace(/\$([^$\n]{1,120})\$/g, '$1');
+  out = out.replace(/\\text\{([^{}]*)\}/g, '$1').replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)');
+  const reps = [
+    ['\\leftrightarrow', '↔'], ['\\Rightarrow', '⇒'], ['\\rightarrow', '→'], ['\\to', '→'],
+    ['\\geq', '≥'], ['\\ge', '≥'], ['\\leq', '≤'], ['\\le', '≤'], ['\\neq', '≠'], ['\\approx', '≈'],
+    ['\\times', '×'], ['\\cdot', '·'], ['\\infty', '∞'], ['\\omega', 'ω'], ['\\Omega', 'Ω'], ['\\pi', 'π'],
+    ['\\log', 'log'], ['\\lg', 'lg'], ['\\ln', 'ln'],
+  ];
+  for (const [k, v] of reps) out = out.split(k).join(v);
+  return out;
+}
+
+function renderInlineMd(s) {
+  let esc = escapeHtml(prettifyMathJs(s));
+  esc = esc.replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>');
+  esc = esc.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  return esc;
+}
+
+function renderMarkdownLite(md) {
+  const raw = String(md || '').trim();
+  if (!raw) return '';
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  const blocks = [];
+  let listTag = '';
+  let items = [];
+  const flush = () => {
+    if (items.length) {
+      blocks.push(`<${listTag} class="md-list">${items.join('')}</${listTag}>`);
+      items = [];
+      listTag = '';
+    }
+  };
+  for (const rawLn of lines) {
+    const ln = rawLn.trim();
+    if (!ln) { flush(); continue; }
+    const mh = ln.match(/^#{1,4}\s+(.+)$/);
+    if (mh) { flush(); blocks.push(`<div class="md-h">${renderInlineMd(mh[1])}</div>`); continue; }
+    const mul = ln.match(/^[-*•]\s+(.+)$/);
+    if (mul) {
+      if (listTag && listTag !== 'ul') flush();
+      listTag = 'ul';
+      items.push(`<li>${renderInlineMd(mul[1])}</li>`);
+      continue;
+    }
+    const mol = ln.match(/^(\d+)[.、)）]\s+(.+)$/);
+    if (mol) {
+      if (listTag && listTag !== 'ol') flush();
+      listTag = 'ol';
+      items.push(`<li>${renderInlineMd(mol[2])}</li>`);
+      continue;
+    }
+    flush();
+    blocks.push(`<p class="md-p">${renderInlineMd(ln)}</p>`);
+  }
+  flush();
+  return blocks.join('');
+}
+
 function showToast(msg) {
   const t = qs('toast');
   if (!t) return;
@@ -853,20 +916,24 @@ function renderTopicInspector() {
       <div class="ai-explain-box">
         ${exp.loading ? '<div class="mono" style="color:var(--ink-2);">✨ AI 助教正在结合考点笔记整理大白话精讲…</div>' : `
           <div style="font-size:11px;font-weight:700;color:var(--btn-bg);margin-bottom:4px;">✨ AI 助教精讲</div>
-          <div class="ai-explain-body">${escapeHtml(exp.text || '')}</div>
+          <div class="ai-explain-body md-rich">${renderMarkdownLite(exp.text || '')}</div>
           <div class="ai-followup-row">
             <input class="input" data-followup-qid="${escapeHtml(qid)}" placeholder="还有哪里没听懂？直接追问，例如：再用生活例子解释一下…" style="height:30px;font-size:12px;">
             <button type="button" class="btn btn-carbon" style="height:30px;padding:0 12px;font-size:11.5px;" data-action="followup-question" data-qid="${escapeHtml(qid)}">追问</button>
           </div>
         `}
       </div>` : '';
+    const optsRow = (q.options_preview && q.options_preview.length)
+      ? `<div class="ai-q-opts">${q.options_preview.map(o => `<span class="ai-q-opt ${o.is_true ? 'ok' : ''}">${escapeHtml(o.label)}. ${escapeHtml(prettifyMathJs(o.text))}</span>`).join('')}</div>`
+      : '';
     return `
       <div class="ai-q-row" style="flex-direction:column;align-items:stretch;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
           <div style="min-width:0;flex:1;">
             <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px;">#${i + 1} · ${escapeHtml(q.question_type)} · ${escapeHtml(q.id)}</div>
-            <div style="font-size:12.5px;">${escapeHtml(q.stem_preview)}</div>
-            ${q.answer_preview ? `<div style="font-size:11.5px;color:var(--jade);margin-top:3px;">答：${escapeHtml(q.answer_preview)}</div>` : ''}
+            <div style="font-size:12.5px;">${escapeHtml(prettifyMathJs(q.stem_preview))}</div>
+            ${optsRow}
+            ${q.answer_preview ? `<div style="font-size:11.5px;color:var(--jade);margin-top:3px;font-weight:600;">答：${escapeHtml(prettifyMathJs(q.answer_preview))}${q.analysis_preview ? `<span style="color:var(--ink-3);font-weight:400;"> · ${escapeHtml(prettifyMathJs(q.analysis_preview))}</span>` : ''}</div>` : ''}
           </div>
           <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
             <button type="button" class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11px;" data-action="explain-question" data-qid="${escapeHtml(qid)}">✨ AI 讲透</button>
@@ -885,7 +952,7 @@ function renderTopicInspector() {
        <textarea class="ai-textarea" data-topic-field="summary_md" rows="4">${escapeHtml(tp.summary_md)}</textarea>
        <label class="sec-label" style="margin-top:8px;">核心公式与结论（每行一条）</label>
        <textarea class="ai-textarea" data-topic-field="formulas" rows="2">${escapeHtml((tp.formulas || []).join('\n'))}</textarea>`
-    : `<div class="handout-box">${escapeHtml(tp.summary_md || '暂无笔记精要，点击右上方「✎ 编辑精要/公式」可随时补充。')}${(tp.formulas || []).length ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);color:var(--jade);font-weight:600;">核心公式：${(tp.formulas || []).map(escapeHtml).join('  ·  ')}</div>` : ''}</div>`;
+    : `<div class="handout-box md-rich">${tp.summary_md ? renderMarkdownLite(tp.summary_md) : '<p class="md-p">暂无笔记精要，点击右上方「✎ 编辑精要/公式」可随时补充。</p>'}${(tp.formulas || []).length ? `<div style="margin-top:7px;padding-top:7px;border-top:1px dashed var(--line);color:var(--jade);font-weight:600;">核心公式：${(tp.formulas || []).map(f => `<code class="md-code">${escapeHtml(prettifyMathJs(f))}</code>`).join('  ')}</div>` : ''}</div>`;
 
   box.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;">

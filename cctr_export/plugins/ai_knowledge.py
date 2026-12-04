@@ -541,6 +541,67 @@ def classify_and_import_dropped_paths(paths: list[str], *, zone_hint: str = "aut
     }
 
 
+def _repair_llm_json_string(raw: str) -> str:
+    """修复大模型在 JSON 字符串内直接输出未转义 LaTeX 反斜杠（如 \\ge, \\frac, \\times, \\(）或裸换行导致的解析失败。"""
+    out: list[str] = []
+    in_str = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if not in_str:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_str = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\n":
+            out.append("\\n")
+            i += 1
+            continue
+        if ch == "\r":
+            i += 1
+            continue
+        if ch == "\t":
+            out.append("\\t")
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                out.append("\\\\")
+                i += 1
+                continue
+            nxt = raw[i + 1]
+            if nxt in ('"', "\\", "/"):
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            if nxt == "u" and i + 5 < n and re.match(r"^[0-9a-fA-F]{4}$", raw[i + 2 : i + 6]):
+                out.append(raw[i : i + 6])
+                i += 6
+                continue
+            # 区分真实转义 (\n \r \t) 与以 n/r/t/f/b 开头的 LaTeX 命令 (\neq, \rightarrow, \times, \text, \frac, \beta)
+            after_nxt = raw[i + 2] if (i + 2 < n) else ""
+            if nxt in ("n", "r", "t") and not after_nxt.isalpha():
+                out.append("\\" + nxt)
+                i += 2
+                continue
+            # 其余所有单反斜杠（\ge, \omega, \frac, \times, \(, \), \[ 等）全部转义为字面反斜杠
+            out.append("\\\\" + nxt)
+            i += 2
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _extract_json_from_llm(text: str) -> dict | list:
     cleaned = (text or "").strip()
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned, re.I)
@@ -551,15 +612,150 @@ def _extract_json_from_llm(text: str) -> dict | list:
         j = cleaned.rfind(end_ch)
         if i != -1 and j > i:
             sub = cleaned[i : j + 1]
-            try:
-                return json.loads(sub)
-            except json.JSONDecodeError:
-                fixed = re.sub(r",\s*([}\]])", r"\1", sub)
+            for candidate in (
+                sub,
+                re.sub(r",\s*([}\]])", r"\1", sub),
+                _repair_llm_json_string(re.sub(r",\s*([}\]])", r"\1", sub)),
+            ):
                 try:
-                    return json.loads(fixed)
+                    return json.loads(candidate)
                 except json.JSONDecodeError:
                     continue
-    return json.loads(cleaned)
+    return json.loads(_repair_llm_json_string(cleaned))
+
+
+_LATEX_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (r"\Longleftrightarrow", "⇔"),
+    (r"\Leftrightarrow", "⇔"),
+    (r"\leftrightarrow", "↔"),
+    (r"\longrightarrow", "→"),
+    (r"\rightarrow", "→"),
+    (r"\Rightarrow", "⇒"),
+    (r"\leftarrow", "←"),
+    (r"\infty", "∞"),
+    (r"\approx", "≈"),
+    (r"\equiv", "≡"),
+    (r"\propto", "∝"),
+    (r"\geq", "≥"),
+    (r"\ge", "≥"),
+    (r"\leq", "≤"),
+    (r"\le", "≤"),
+    (r"\neq", "≠"),
+    (r"\ne", "≠"),
+    (r"\times", "×"),
+    (r"\cdot", "·"),
+    (r"\div", "÷"),
+    (r"\pm", "±"),
+    (r"\sum", "∑"),
+    (r"\int", "∫"),
+    (r"\partial", "∂"),
+    (r"\nabla", "∇"),
+    (r"\Delta", "Δ"),
+    (r"\Omega", "Ω"),
+    (r"\omega", "ω"),
+    (r"\alpha", "α"),
+    (r"\beta", "β"),
+    (r"\gamma", "γ"),
+    (r"\theta", "θ"),
+    (r"\lambda", "λ"),
+    (r"\mu", "μ"),
+    (r"\pi", "π"),
+    (r"\sigma", "σ"),
+    (r"\tau", "τ"),
+    (r"\phi", "φ"),
+    (r"\to", "→"),
+)
+
+_SUBSCRIPT_MAP = str.maketrans("0123456789+-=()", "₀₁₂₃₄₅₆₇₈₉₊₋ equals ()".replace(" equals ", "₌"))
+
+
+def prettify_math_text(text: str) -> str:
+    """将常见 LaTeX 行内/块级公式符号转换为清晰易读的数学排版字符（保留原语义，消除裸反斜杠与 \\( \\) 噪音）。"""
+    s = str(text or "")
+    if not s:
+        return ""
+    s = re.sub(r"\\\(\s*", "", s)
+    s = re.sub(r"\s*\\\)", "", s)
+    s = re.sub(r"\\\[\s*", "", s)
+    s = re.sub(r"\s*\\\]", "", s)
+    s = re.sub(r"\$\$([^$]+)\$\$", r"\1", s)
+    s = re.sub(r"\$([^$\n]{1,120})\$", r"\1", s)
+    s = re.sub(r"\\text\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathrm\{([^{}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathbf\{([^{}]*)\}", r"\1", s)
+    for _ in range(2):
+        def _fmt_frac(m: re.Match) -> str:
+            num, den = m.group(1).strip(), m.group(2).strip()
+            ns = f"({num})" if re.search(r"[+\-\s]", num) else num
+            ds = f"({den})" if re.search(r"[+\-\s]", den) else den
+            return f"{ns}/{ds}"
+        s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", _fmt_frac, s)
+    s = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s)
+    s = re.sub(r"\\lim_\{([^{}]+)\}", r"lim(\1)", s)
+    for src, dst in _LATEX_REPLACEMENTS:
+        s = s.replace(src, dst)
+    s = s.replace(r"\log", "log").replace(r"\lg", "lg").replace(r"\ln", "ln")
+    s = s.replace(r"\sin", "sin").replace(r"\cos", "cos").replace(r"\tan", "tan")
+    s = re.sub(r"_(?:\{([0-9]+)\}|([0-9]))(?![0-9])", lambda m: (m.group(1) or m.group(2)).translate(_SUBSCRIPT_MAP), s)
+    s = re.sub(r"_\{([^{}]+)\}", r"_\1", s)
+    s = re.sub(r"\^\{([^{}]+)\}", r"^(\1)", s)
+    return s
+
+
+def _render_inline_md(text: str) -> str:
+    """安全转义 HTML 后渲染 **加粗** 与 `行内公式/代码`。"""
+    esc = html_lib.escape(prettify_math_text(text))
+    esc = re.sub(r"`([^`\n]+)`", r"<code class='md-code'>\1</code>", esc)
+    esc = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", esc)
+    return esc
+
+
+def render_markdown_to_html(md_text: str) -> str:
+    """将 AI 输出的轻量 Markdown + 数学符号渲染为整洁安全的排版 HTML（供 PDF / 交互 HTML / Anki 共用）。"""
+    raw = str(md_text or "").strip()
+    if not raw:
+        return ""
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks: list[str] = []
+    list_tag = ""
+    list_items: list[str] = []
+
+    def _flush_list():
+        nonlocal list_tag, list_items
+        if list_items:
+            blocks.append(f"<{list_tag} class='md-list'>{''.join(list_items)}</{list_tag}>")
+            list_items = []
+            list_tag = ""
+
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            _flush_list()
+            continue
+        m_head = re.match(r"^#{1,4}\s+(.+)$", s)
+        if m_head:
+            _flush_list()
+            blocks.append(f"<div class='md-h'>{_render_inline_md(m_head.group(1).strip())}</div>")
+            continue
+        m_ul = re.match(r"^[-*•]\s+(.+)$", s)
+        if m_ul:
+            if list_tag and list_tag != "ul":
+                _flush_list()
+            list_tag = "ul"
+            list_items.append(f"<li>{_render_inline_md(m_ul.group(1).strip())}</li>")
+            continue
+        m_ol = re.match(r"^(\d+)[.、)）]\s+(.+)$", s)
+        if m_ol:
+            if list_tag and list_tag != "ol":
+                _flush_list()
+            list_tag = "ol"
+            list_items.append(f"<li>{_render_inline_md(m_ol.group(2).strip())}</li>")
+            continue
+        _flush_list()
+        blocks.append(f"<p class='md-p'>{_render_inline_md(s)}</p>")
+
+    _flush_list()
+    return "".join(blocks)
 
 
 def _candidate_cli_dirs() -> list[Path]:
@@ -664,9 +860,15 @@ class MultimodalModelClient:
         finally:
             sess.close()
 
-    def chat(self, prompt: str, *, image_data_uri: str = "", timeout: float = 120.0) -> str:
+    @staticmethod
+    def _strip_reasoning_tags(text: str) -> str:
+        s = re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.I)
+        s = re.sub(r"<think>[\s\S]*$", "", s, flags=re.I)
+        return s.strip()
+
+    def chat(self, prompt: str, *, image_data_uri: str = "", timeout: float = 120.0, json_mode: bool = False) -> str:
         if self.profile.provider == "cli":
-            return self._chat_cli(prompt, image_data_uri=image_data_uri, timeout=timeout)
+            return self._strip_reasoning_tags(self._chat_cli(prompt, image_data_uri=image_data_uri, timeout=timeout))
 
         base = (self.profile.base_url or "").strip().rstrip("/")
         if not base:
@@ -675,32 +877,38 @@ class MultimodalModelClient:
         if not model:
             raise ValueError("请先填写或选择模型名称")
 
+        eff_prompt = prompt
+        if json_mode and "qwen3" in model.lower() and "/no_think" not in eff_prompt:
+            eff_prompt = f"{eff_prompt}\n/no_think"
+
         prefer_direct = _prefer_direct_for_url(base)
         sess = ResilientHttpSession(timeout=timeout, prefer_direct=prefer_direct)
         try:
             if self.profile.provider == "ollama":
                 api_root = base[:-3] if base.endswith("/v1") else base
-                msg: dict[str, object] = {"role": "user", "content": prompt}
+                msg: dict[str, object] = {"role": "user", "content": eff_prompt}
                 if image_data_uri and "," in image_data_uri:
                     msg["images"] = [image_data_uri.split(",", 1)[1]]
-                body = {
+                body: dict[str, object] = {
                     "model": model,
                     "messages": [msg],
                     "stream": False,
                     "options": {"temperature": 0.2},
                 }
+                if json_mode:
+                    body["format"] = "json"
                 headers = {"Content-Type": "application/json"}
                 if self.profile.api_key:
                     headers["Authorization"] = f"Bearer {self.profile.api_key}"
                 resp = sess.post(f"{api_root}/api/chat", json=body, headers=headers, timeout=timeout, retries=1)
                 if resp.status_code == 404:
-                    return self._chat_openai(sess, f"{api_root}/v1", model, prompt, image_data_uri, timeout)
+                    return self._strip_reasoning_tags(self._chat_openai(sess, f"{api_root}/v1", model, eff_prompt, image_data_uri, timeout, json_mode=json_mode))
                 if resp.status_code >= 400:
                     raise RuntimeError(f"Ollama 调用失败 ({resp.status_code}): {resp.text[:300]}")
                 data = resp.json()
-                return str(((data.get("message") or {}).get("content")) or "").strip()
+                return self._strip_reasoning_tags(str(((data.get("message") or {}).get("content")) or "").strip())
 
-            return self._chat_openai(sess, base, model, prompt, image_data_uri, timeout)
+            return self._strip_reasoning_tags(self._chat_openai(sess, base, model, eff_prompt, image_data_uri, timeout, json_mode=json_mode))
         finally:
             sess.close()
 
@@ -764,6 +972,8 @@ class MultimodalModelClient:
         prompt: str,
         image_data_uri: str,
         timeout: float,
+        *,
+        json_mode: bool = False,
     ) -> str:
         url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         if not self.profile.api_key and not _is_local_url(base):
@@ -778,11 +988,16 @@ class MultimodalModelClient:
         headers = {"Content-Type": "application/json"}
         if self.profile.api_key:
             headers["Authorization"] = f"Bearer {self.profile.api_key}"
-        payload = {
+        payload: dict = {
             "model": model,
             "messages": [{"role": "user", "content": content}],
-            "temperature": 0.2,
+            "temperature": 0.25,
         }
+        if _is_local_url(base):
+            payload["frequency_penalty"] = 0.35
+            payload["max_tokens"] = 1500
+            if json_mode:
+                payload["response_format"] = {"type": "json_object"}
         resp = sess.post(url, json=payload, headers=headers, timeout=timeout, retries=1)
         if resp.status_code >= 400:
             raise RuntimeError(f"模型接口返回错误 ({resp.status_code}): {resp.text[:360]}")
@@ -1042,11 +1257,22 @@ def _normalize_stem_fp(stem_text: str) -> str:
     return re.sub(r"[\s\W_]+", "", txt.lower())
 
 
+def _resolved_answer_fingerprint(q: Question) -> str:
+    if q.options:
+        true_texts = [html_to_plain_text(o.html).strip() for o in q.options if o.is_true]
+        if true_texts:
+            return re.sub(r"[\s\W_]+", "", "".join(true_texts).lower())
+    return re.sub(r"[\s\W_]+", "", html_to_plain_text(q.answer).lower())
+
+
 def _detect_near_duplicates(items: list[Question], threshold: float = 0.80) -> dict:
-    """精确 + 2-gram 中文词片倒排索引模糊去重检测（全量保留题目不删题，输出准确统计与样例对）。"""
+    """精确 + 2-gram 中文词片与答案/数值联合去重检测（全量保留题目不删题，识别同源改写重复题）。"""
     exact_fps: dict[str, int] = {}
     shingle_sets: list[set[str]] = []
+    token_sets: list[set[str]] = []
     num_sigs: list[tuple[str, ...]] = []
+    ans_fps: list[str] = []
+    qtypes: list[str] = []
     shingle_index: dict[str, list[int]] = defaultdict(list)
 
     exact_dup = 0
@@ -1058,7 +1284,12 @@ def _detect_near_duplicates(items: list[Question], threshold: float = 0.80) -> d
         raw_stem = _STEM_PREFIX_NOISE_RE.sub("", html_to_plain_text(q.subject_html).strip())
         fp = re.sub(r"[\s\W_]+", "", raw_stem.lower())
         num_sig = tuple(re.findall(r"\d+(?:\.\d+)?", raw_stem))
+        ans_fp = _resolved_answer_fingerprint(q)
+        toks = _tokenize_zh(raw_stem) - _PREPROCESS_STOPWORDS
         num_sigs.append(num_sig)
+        ans_fps.append(ans_fp)
+        qtypes.append((q.question_type or "").strip())
+        token_sets.append(toks)
         if len(fp) < 4:
             shingle_sets.append(set())
             continue
@@ -1093,8 +1324,22 @@ def _detect_near_duplicates(items: list[Question], threshold: float = 0.80) -> d
             if not union_len:
                 continue
             jac = len(shingles & s_prev) / union_len
-            if jac >= threshold and jac > best_jac:
-                best_jac = jac
+            same_non_trivial_ans = bool(
+                len(ans_fp) >= 2
+                and ans_fp not in ("对", "错", "正确", "错误", "true", "false")
+                and ans_fps[prev_i] == ans_fp
+                and qtypes[prev_i] == qtypes[idx]
+            )
+            if same_non_trivial_ans and toks and token_sets[prev_i]:
+                t_union = len(toks | token_sets[prev_i])
+                tok_jac = (len(toks & token_sets[prev_i]) / t_union) if t_union else 0.0
+                sim_score = max(jac, tok_jac)
+                eff_thresh = min(threshold, 0.36)
+            else:
+                sim_score = jac
+                eff_thresh = threshold
+            if sim_score >= eff_thresh and sim_score > best_jac:
+                best_jac = sim_score
                 matched_prev = prev_i
 
         if matched_prev is not None:
@@ -1209,14 +1454,23 @@ def _extract_note_structure(cleaned_text: str) -> dict:
     formulas: list[str] = []
     seen_f: set[str] = set()
 
-    def _add_formula(val: str):
-        v = re.sub(r"\s+", " ", val).strip(" `")
-        if 3 <= len(v) <= 120 and v not in seen_f and not re.match(r"^[-=_*#]{3,}$", v):
-            seen_f.add(v)
+    def _add_formula(val: str, *, strict_math: bool = False):
+        v = prettify_math_text(re.sub(r"\s+", " ", val).strip(" `"))
+        v = re.sub(r"^(?:必考公式|核心公式|常用公式|公式|核心定理|定理|重点|结论)\s*[：:]\s*", "", v).strip()
+        if not (3 <= len(v) <= 90) or re.match(r"^[-=_*#]{3,}$", v):
+            return
+        if not re.search(r"[=≈≥≤↔⇔∝<>]", v):
+            return
+        cjk_cnt = sum(1 for ch in v if "\u4e00" <= ch <= "\u9fff")
+        if strict_math and cjk_cnt > 8:
+            return
+        norm_k = re.sub(r"[\s()_·*]+", "", v.lower())
+        if norm_k not in seen_f:
+            seen_f.add(norm_k)
             formulas.append(v)
 
     for m in _INLINE_FORMULA_RE.finditer(txt):
-        _add_formula(m.group(1) or m.group(2) or m.group(3) or "")
+        _add_formula(m.group(1) or m.group(2) or m.group(3) or "", strict_math=False)
 
     key_points: list[str] = []
     seen_k: set[str] = set()
@@ -1236,12 +1490,12 @@ def _extract_note_structure(cleaned_text: str) -> dict:
                     suggested_topic = s[:40]
 
         if (
-            4 <= len(s) <= 120
+            4 <= len(s) <= 90
             and _FORMULA_OP_RE.search(s)
             and re.search(r"[A-Za-z0-9]", s)
             and not s.lower().startswith(("http://", "https://"))
         ):
-            _add_formula(s)
+            _add_formula(s, strict_math=True)
 
         if len(key_points) < 16 and 5 <= len(s) <= 180 and _KEYPOINT_HINT_RE.search(s):
             clean_kp = re.sub(r"^#{1,4}\s+", "", s).strip()
@@ -1362,76 +1616,191 @@ def preprocess_workspace_materials(workspace: KnowledgeWorkspace) -> dict:
     return report
 
 
+_SECTION_SPLIT_HEAD_RE = re.compile(
+    r"^(?:#{1,3}\s+(.+)|((?:第[一二三四五六七八九十\d]+[章节讲课部分]|专题[一二三四五六七八九十\d]+)\s*[:：·\s]*.+))$"
+)
+
+
+def _split_note_sections(note: NoteItem) -> list[dict]:
+    """将多讲/多章节的整份课堂讲义拆分为独立的知识小节，避免跨章节公式与摘要互相污染。"""
+    txt = (note.raw_text or "").strip()
+    if not txt:
+        return [
+            {
+                "note_id": note.id,
+                "note_title": note.title,
+                "heading": note.suggested_topic or note.title,
+                "body": (note.ocr_summary or "").strip(),
+                "formulas": [prettify_math_text(f) for f in (note.formulas or [])[:8]],
+                "key_points": list(note.key_points or [])[:8],
+            }
+        ]
+
+    raw_secs: list[tuple[str, list[str]]] = []
+    cur_head = note.suggested_topic or note.title
+    cur_lines: list[str] = []
+    for ln in txt.splitlines():
+        s = ln.strip()
+        m = _SECTION_SPLIT_HEAD_RE.match(s) if s else None
+        if m:
+            if cur_lines:
+                raw_secs.append((cur_head, cur_lines))
+            cur_head = (m.group(1) or m.group(2) or s).strip()[:42]
+            cur_lines = []
+        else:
+            cur_lines.append(ln)
+    if cur_lines:
+        raw_secs.append((cur_head, cur_lines))
+
+    if len(raw_secs) <= 1:
+        ext = _extract_note_structure(txt)
+        return [
+            {
+                "note_id": note.id,
+                "note_title": note.title,
+                "heading": cur_head,
+                "body": (note.ocr_summary or ext["digest"] or txt)[:900],
+                "formulas": list(dict.fromkeys([*(prettify_math_text(f) for f in (note.formulas or [])), *ext["formulas"]]))[:8],
+                "key_points": list(dict.fromkeys([*(note.key_points or []), *ext["key_points"]]))[:8],
+            }
+        ]
+
+    sections: list[dict] = []
+    for idx, (head, lns) in enumerate(raw_secs):
+        body_str = "\n".join(lns).strip()
+        if not body_str:
+            continue
+        ext = _extract_note_structure(f"# {head}\n{body_str}")
+        sections.append(
+            {
+                "sec_id": f"{note.id}#s{idx}",
+                "note_id": note.id,
+                "note_title": note.title,
+                "heading": head,
+                "body": (ext["digest"] or body_str)[:800],
+                "formulas": ext["formulas"][:8],
+                "key_points": ext["key_points"][:8],
+            }
+        )
+    return sections
+
+
 def offline_classify_and_fuse(questions: list[Question], notes: list[NoteItem], title: str = "考点智能分类") -> KnowledgeWorkspace:
-    """免 API 零成本 TF-IDF 加权语义与章节/笔记融合分类（支持未分章题库自动语义聚类）。"""
+    """免 API 零成本 TF-IDF 加权语义与章节/分节笔记融合分类（支持无章节散题精准归并至已有章节）。"""
     ws_tmp = KnowledgeWorkspace(title=title, questions=list(questions), notes=list(notes))
     report = preprocess_workspace_materials(ws_tmp)
     items = ws_tmp.questions
     notes = ws_tmp.notes
 
-    note_candidates = [
-        (
-            n.id,
-            f"{n.title} {n.suggested_topic} {' '.join(n.formulas)}",
-            f"{n.ocr_summary} {' '.join(n.key_points)} {n.raw_text[:2500]}",
-        )
-        for n in notes
-    ]
-    note_by_id = {n.id: n for n in notes}
+    all_sections: list[dict] = []
+    for n in notes:
+        all_sections.extend(_split_note_sections(n))
 
+    sec_candidates = [
+        (
+            f"sec_{i}",
+            f"{sec['heading']} {' '.join(sec['formulas'])}",
+            f"{sec['body']} {' '.join(sec['key_points'])}",
+        )
+        for i, sec in enumerate(all_sections)
+    ]
+    sec_by_cid = {f"sec_{i}": sec for i, sec in enumerate(all_sections)}
+
+    _GENERIC_CHAPS = {"", "未分类章节", "未分类", "全部题目", "默认章节", "无章节", "其他"}
     groups: dict[str, list[Question]] = defaultdict(list)
-    uncategorized: list[Question] = []
+    pending_uncat: list[Question] = []
     for q in items:
         chap = (q.chapter_name or "").strip()
-        if chap and chap != "未分类章节":
+        if chap not in _GENERIC_CHAPS:
             groups[chap].append(q)
-            continue
-        q_txt = f"{html_to_plain_text(q.subject_html)} {html_to_plain_text(q.answer)[:80]} {html_to_plain_text(q.analysis_html)[:100]}"
-        best_nid, sim = _tfidf_match_best(q_txt, note_candidates)
-        if best_nid and sim >= 0.08 and best_nid in note_by_id:
-            bn = note_by_id[best_nid]
-            tname = bn.suggested_topic or bn.title
-            groups[tname].append(q)
         else:
-            uncategorized.append(q)
+            pending_uncat.append(q)
 
-    if uncategorized:
-        for cname, q_sub in _cluster_uncategorized_questions(uncategorized).items():
+    # 优先将无章节散题按 TF-IDF 路由至题库已有的章节专题，避免拆出重复“第一讲”或“单选题”杂项组
+    still_uncat: list[Question] = []
+    if pending_uncat and groups:
+        chap_candidates = [
+            (
+                cname,
+                cname,
+                " ".join(
+                    f"{html_to_plain_text(gq.subject_html)[:160]} {html_to_plain_text(gq.answer)[:60]} {html_to_plain_text(gq.analysis_html)[:80]}"
+                    for gq in gqs[:10]
+                ),
+            )
+            for cname, gqs in groups.items()
+        ]
+        for q in pending_uncat:
+            q_txt = f"{html_to_plain_text(q.subject_html)} {html_to_plain_text(q.answer)[:80]} {html_to_plain_text(q.analysis_html)[:100]}"
+            best_chap, c_sim = _tfidf_match_best(q_txt, chap_candidates)
+            if best_chap and c_sim >= 0.03:
+                groups[best_chap].append(q)
+            else:
+                still_uncat.append(q)
+    else:
+        still_uncat = pending_uncat
+
+    truly_uncat: list[Question] = []
+    for q in still_uncat:
+        q_txt = f"{html_to_plain_text(q.subject_html)} {html_to_plain_text(q.answer)[:80]} {html_to_plain_text(q.analysis_html)[:100]}"
+        best_sid, sim = _tfidf_match_best(q_txt, sec_candidates)
+        if best_sid and sim >= 0.08 and best_sid in sec_by_cid:
+            sec = sec_by_cid[best_sid]
+            groups[sec["heading"] or sec["note_title"]].append(q)
+        else:
+            truly_uncat.append(q)
+
+    if truly_uncat:
+        for cname, q_sub in _cluster_uncategorized_questions(truly_uncat).items():
             groups[cname].extend(q_sub)
 
     topics: list[KnowledgeTopic] = []
     for idx, (tname, q_list) in enumerate(groups.items(), 1):
-        t_query = f"{tname} " + " ".join(html_to_plain_text(q.subject_html)[:120] for q in q_list[:12])
-        matched_notes: list[NoteItem] = []
-        for n in notes:
-            if tname in n.title or n.title in tname or tname == n.suggested_topic:
-                matched_notes.append(n)
+        t_query = f"{tname} " + " ".join(
+            f"{html_to_plain_text(q.subject_html)[:120]} {html_to_plain_text(q.answer)[:40]}"
+            for q in q_list[:12]
+        )
+        matched_secs: list[dict] = []
+        for sec in all_sections:
+            h = sec["heading"]
+            if (h and len(h) >= 3 and (h in tname or tname in h)):
+                matched_secs.append(sec)
                 continue
             _bid, sim = _tfidf_match_best(
                 t_query,
-                [(n.id, f"{n.title} {n.suggested_topic}", f"{n.ocr_summary} {' '.join(n.key_points)} {n.raw_text[:1500]}")],
+                [("s", f"{h} {' '.join(sec['formulas'])}", f"{sec['body']} {' '.join(sec['key_points'])}")],
             )
-            if sim >= 0.10:
-                matched_notes.append(n)
+            if sim >= 0.11:
+                matched_secs.append(sec)
 
-        summary_lines = [f"本考点共汇集 **{len(q_list)}** 道题目。"]
+        summary_lines = [f"本考点共汇集 **{len(q_list)}** 道真题。"]
         formulas: list[str] = []
-        for mn in matched_notes:
-            kp_txt = ("\n".join(f"- {kp}" for kp in mn.key_points[:6])) if mn.key_points else ""
-            snippet = (mn.ocr_summary or kp_txt or mn.raw_text or "").strip()[:550]
+        matched_note_ids: list[str] = []
+        for sec in matched_secs:
+            if sec["note_id"] not in matched_note_ids:
+                matched_note_ids.append(sec["note_id"])
+            snippet = (sec["body"] or "\n".join(f"- {kp}" for kp in sec["key_points"][:6])).strip()[:520]
             if snippet:
-                summary_lines.append(f"**课堂笔记《{mn.title}》精要：**\n{snippet}")
-            formulas.extend(mn.formulas)
+                label = sec["heading"] if sec["heading"] != sec["note_title"] else sec["note_title"]
+                summary_lines.append(f"**课堂讲义《{label}》精要：**\n{prettify_math_text(snippet)}")
+            formulas.extend(sec["formulas"])
 
-        imp = "核心高频" if len(q_list) >= max(8, len(items) // 4) else ("重要掌握" if len(q_list) >= 3 else "基础了解")
+        # 同时保留图像板书笔记的关联（若标题匹配或单图全局重点板书）
+        for n in notes:
+            if n.source_type == "image" and n.image_data_uri and n.id not in matched_note_ids:
+                if any(k in n.title for k in ("黑板", "板书", "重点", "总览", "公式")) or tname in n.title:
+                    matched_note_ids.append(n.id)
+
+        high_thresh = max(4, (len(items) + 2) // 3) if len(items) <= 20 else max(8, len(items) // 4)
+        imp = "核心高频" if len(q_list) >= high_thresh else ("重要掌握" if len(q_list) >= 3 else "基础了解")
         topics.append(
             KnowledgeTopic(
                 id=f"tp_{idx}",
                 name=tname,
                 importance=imp,
                 summary_md="\n\n".join(summary_lines),
-                formulas=list(dict.fromkeys(formulas))[:8],
-                note_ids=[n.id for n in matched_notes],
+                formulas=list(dict.fromkeys(prettify_math_text(f) for f in formulas if f.strip()))[:8],
+                note_ids=matched_note_ids,
                 question_ids=[q.id for q in q_list],
             )
         )
@@ -1481,30 +1850,25 @@ def ai_classify_and_fuse(
     sc_cfg = PROMPT_SCENARIO_PRESETS[sc_key]
 
     if smart_fast:
-        # 1. 板书图片先做紧凑缩放再交由本地视觉模型识图（纯文本模型则优雅跳过不报错）
+        # 1. 仅在模型支持视觉（VL/Vision/多模态）时对未解析的板书图片识图；纯文本讲义直接用确定性分节结构，避免跨章节混同与冗余耗时
+        model_l = (profile.model or "").lower()
+        supports_vision = any(k in model_l for k in ("vl", "vision", "4o", "gemini", "claude", "pixtral", "llava", "minicpm-v"))
         processed_notes: list[NoteItem] = []
         for idx, note in enumerate(notes):
-            if note.ocr_summary or (note.source_type != "image" and not note.raw_text.strip()):
+            if note.ocr_summary or note.source_type != "image" or not note.image_data_uri or not supports_vision:
                 processed_notes.append(note)
                 continue
-            _report(10 + int(20 * idx / max(1, len(notes))), f"正在用内置 AI 解析课堂笔记：{note.title}…")
-            if note.source_type == "image" and note.image_data_uri:
-                compact_note = NoteItem(**{**note.to_dict(), "image_data_uri": _downscale_image_data_uri(note.image_data_uri, max_edge=1024)})
-                try:
-                    analyzed = analyze_note_item(compact_note, client)
-                    analyzed.image_data_uri = note.image_data_uri
-                    processed_notes.append(analyzed)
-                except Exception:
-                    processed_notes.append(note)
-            else:
-                # 文本笔记已由预处理提取关键要点和公式，若较长且未总结则快速提炼一次
-                try:
-                    processed_notes.append(analyze_note_item(note, client))
-                except Exception:
-                    processed_notes.append(note)
+            _report(10 + int(20 * idx / max(1, len(notes))), f"正在用内置视觉 AI 识别课堂板书：{note.title}…")
+            compact_note = NoteItem(**{**note.to_dict(), "image_data_uri": _downscale_image_data_uri(note.image_data_uri, max_edge=1024)})
+            try:
+                analyzed = analyze_note_item(compact_note, client)
+                analyzed.image_data_uri = note.image_data_uri
+                processed_notes.append(analyzed)
+            except Exception:
+                processed_notes.append(note)
 
-        # 2. 用本地 TF-IDF + 章节聚类建立 100% 零漏题零幻觉基线分组
-        _report(34, "正在用 TF-IDF 语义引擎无损聚合题库与笔记分组…")
+        # 2. 用本地 TF-IDF + 分节讲义对齐建立 100% 零漏题、零跨章污染基线分组
+        _report(34, "正在用 TF-IDF 语义引擎无损聚合题库与分节讲义…")
         base_ws = offline_classify_and_fuse(items, processed_notes, title=title)
         raw_topics = list(base_ws.topics)
         if len(raw_topics) > 12:
@@ -1527,7 +1891,6 @@ def ai_classify_and_fuse(
             raw_topics = kept
 
         q_by_id = {q.id: q for q in items}
-        n_by_id = {n.id: n for n in processed_notes}
         extra_hint = f"\n附加偏好：{profile.custom_prompt}" if profile.custom_prompt else ""
 
         enriched_topics: list[KnowledgeTopic] = []
@@ -1536,47 +1899,75 @@ def ai_classify_and_fuse(
             _report(pct, f"内置 AI 正在精讲第 {idx}/{len(raw_topics)} 个考点：{tp.name}…")
             q_samples = [q_by_id[qid] for qid in tp.question_ids[:6] if qid in q_by_id]
             sample_txt = "\n".join(
-                f"- {html_to_plain_text(q.subject_html)[:110]} [答:{html_to_plain_text(q.answer)[:45]}]"
+                f"- [{q.question_type}] {html_to_plain_text(q.subject_html)[:115]} "
+                f"[答:{html_to_plain_text(q.answer)[:45]}"
+                + (f" | 析:{html_to_plain_text(q.analysis_html)[:65]}" if q.analysis_html else "")
+                + "]"
                 for q in q_samples
             )
-            note_txt = "\n".join(
-                f"- 《{n_by_id[nid].title}》：{(n_by_id[nid].ocr_summary or n_by_id[nid].raw_text)[:320]}"
-                for nid in tp.note_ids[:3]
-                if nid in n_by_id
-            )
+            scoped_note = tp.summary_md[:600] if "课堂讲义" in tp.summary_md else ""
+            scoped_formulas = "；".join(tp.formulas[:5])
             prompt = (
                 f"{sc_cfg['role']}（模式：{sc_cfg['label']}）。\n"
-                f"任务：针对下面这组考点与配套真题（共 {len(tp.question_ids)} 题），"
-                f"写出简明准确、让学生一眼看懂的中文考前精讲。{sc_cfg['instruction']}{extra_hint}\n"
-                '请尽量输出 JSON：{"name": "精准考点标题(不超过18字)", '
-                '"importance": "核心高频|重要掌握|基础了解", '
-                '"summary_md": "精要讲解与易错口诀(Markdown，120~350字)", '
-                '"formulas": ["公式或核心结论1"]}\n\n'
-                f"原始分组：{tp.name}\n"
-                + (f"匹配课堂笔记：\n{note_txt}\n" if note_txt else "")
-                + f"代表真题抽样：\n{sample_txt}"
+                f"请严格围绕当前唯一考点《{tp.name}》（共 {len(tp.question_ids)} 题）撰写考前精讲，严禁混入其他章节概念或编造题干未出现的结论！{sc_cfg['instruction']}{extra_hint}\n"
+                "summary_md 请用清晰的分点 Markdown（包含 `- **核心原理**：...`、`- **解题抓手**：...`、`- **高频避坑**：...`，共 140~320 字）。\n"
+                '请严格只输出一个 JSON 对象（数学符号直接用 ≥、≤、×、ω、π、→ 或纯文本表达式，不要使用反斜杠转义）：\n'
+                '{"name": "精准考点标题(6~18字)", "importance": "核心高频|重要掌握|基础了解", '
+                '"summary_md": "- **核心原理**：...\\n- **解题抓手**：...\\n- **高频避坑**：...", '
+                '"formulas": ["公式1"]}\n\n'
+                f"【当前考点】{tp.name}\n"
+                + (f"【本节讲义摘录】\n{scoped_note}\n" if scoped_note else "")
+                + (f"【已知核心公式】{scoped_formulas}\n" if scoped_formulas else "")
+                + f"【本考点配套真题】\n{sample_txt}"
             )
+            raw_out = ""
             try:
-                raw_out = client.chat(prompt, timeout=90.0)
+                raw_out = client.chat(prompt, timeout=90.0, json_mode=True)
                 obj = _extract_json_from_llm(raw_out)
                 if isinstance(obj, dict):
-                    tp.name = str(obj.get("name") or tp.name).strip()[:30] or tp.name
-                    imp_val = str(obj.get("importance") or tp.importance).strip()
-                    if imp_val in ("核心高频", "重要掌握", "基础了解"):
+                    cand_name = re.sub(r"^第[一二三四五六七八九十\d]+[章节讲课]\s*", "", str(obj.get("name") or "").strip())[:26]
+                    orig_clean = re.sub(r"^第[一二三四五六七八九十\d]+[章节讲课]\s*", "", tp.name).strip()
+                    if cand_name and (
+                        not orig_clean
+                        or tp.name in ("综合核心考点", "未分类章节", "全部题目")
+                        or bool(_tokenize_zh(cand_name) & _tokenize_zh(orig_clean))
+                    ):
+                        tp.name = cand_name
+                    imp_val = str(obj.get("importance") or tp.importance).strip().split("|")[0].strip()
+                    if imp_val in ("核心高频", "重要掌握", "基础了解") and tp.importance != "核心高频":
                         tp.importance = imp_val
-                    if str(obj.get("summary_md") or "").strip():
-                        tp.summary_md = str(obj["summary_md"]).strip()
+                    cand_sum = prettify_math_text(str(obj.get("summary_md") or "").strip())
+                    cand_sum = re.split(r"【(?:当前考点|本节讲义|已知核心公式|本考点配套真题)】", cand_sum)[0].strip()
+                    cand_sum = re.sub(r'\s*,?\s*"?formulas"?\s*:\s*\[[\s\S]*$', "", cand_sum).strip()
+                    cand_sum = re.sub(r"(?m)^#\s+第[一二三四五六七八九十\d]+[章节讲课][^\n]*\n?", "", cand_sum).strip()
+                    cand_sum = re.sub(r"([。！？；.!?;])\s*(-\s+\*\*)", r"\1\n\2", cand_sum)
+                    if len(cand_sum) >= 20 and not cand_sum.lstrip().startswith("{"):
+                        tp.summary_md = cand_sum
                     if isinstance(obj.get("formulas"), list) and obj["formulas"]:
-                        tp.formulas = list(dict.fromkeys([*(tp.formulas or []), *(str(x).strip() for x in obj["formulas"] if str(x).strip())]))[:8]
+                        merged_fs: list[str] = []
+                        seen_fk: set[str] = set()
+                        for raw_f in [*(tp.formulas or []), *(str(x).strip() for x in obj["formulas"])]:
+                            cf = prettify_math_text(raw_f)
+                            if not (3 <= len(cf) <= 80) or not re.search(r"[=≈≥≤↔⇔∝<>]", cf):
+                                continue
+                            if sum(1 for c in cf if "\u4e00" <= c <= "\u9fff") > 10:
+                                continue
+                            fk = re.sub(r"[\s()_·*]+", "", cf.lower())
+                            if fk not in seen_fk:
+                                seen_fk.add(fk)
+                                merged_fs.append(cf)
+                        tp.formulas = merged_fs[:8]
             except Exception:
-                # 若本地模型输出非严格 JSON，直接将其自然语言讲解内容融合进 summary_md，不中断流程
-                try:
-                    if "raw_out" in locals() and str(raw_out).strip():
-                        cleaned_out = re.sub(r"```[a-zA-Z]*", "", str(raw_out)).replace("```", "").strip()
-                        if len(cleaned_out) >= 24:
+                if raw_out.strip():
+                    m_sum = re.search(r'"summary_md"\s*:\s*"((?:[^"\\]|\\.)+)"', raw_out)
+                    if m_sum:
+                        recovered = prettify_math_text(m_sum.group(1).replace("\\n", "\n").replace('\\"', '"').strip())
+                        if len(recovered) >= 20:
+                            tp.summary_md = recovered
+                    else:
+                        cleaned_out = prettify_math_text(re.sub(r"```[a-zA-Z]*", "", raw_out).replace("```", "").strip())
+                        if len(cleaned_out) >= 24 and not cleaned_out.lstrip().startswith("{"):
                             tp.summary_md = cleaned_out[:1000]
-                except Exception:
-                    pass
             enriched_topics.append(tp)
 
         _report(98, f"内置 AI 已完成 {len(items)} 题 / {len(enriched_topics)} 个考点的精讲重组！")
@@ -1699,6 +2090,13 @@ def ai_classify_and_fuse(
     )
 
 
+def _clean_tutor_reply(text: str) -> str:
+    s = prettify_math_text((text or "").strip())
+    s = re.sub(r"^(?:当然[，,！!]*|好的[，,！!]*|没问题[，,！!]*)?(?:我来|让我|下面)(?:为你|给同学|详细)?(?:解释|讲解|拆解|分析)[^。\n]*[。：:]\s*", "", s)
+    s = re.sub(r"\n+(?:这样[，,]?同学们?就[^\n]+|希望(?:以上|这)[^\n]+)$", "", s).strip()
+    return s
+
+
 def explain_question_with_ai(
     question: Question,
     topic: KnowledgeTopic | None,
@@ -1710,58 +2108,122 @@ def explain_question_with_ai(
 ) -> dict:
     """单题大白话费曼精讲 + 支持连续追问答疑。"""
     client = MultimodalModelClient(profile)
-    stem = html_to_plain_text(question.subject_html)[:500]
+    stem = prettify_math_text(html_to_plain_text(question.subject_html)[:500])
     opts_lines = "\n".join(
-        f"  {chr(65 + i)}. {html_to_plain_text(o.html)[:120]}"
+        f"  {'✅' if o.is_true else '  '} {chr(65 + i)}. {prettify_math_text(html_to_plain_text(o.html)[:120])}"
         for i, o in enumerate(question.options[:8])
     )
-    ans = html_to_plain_text(question.answer)[:200]
-    ana = html_to_plain_text(question.analysis_html)[:280]
+    ans = prettify_math_text(html_to_plain_text(question.answer)[:200])
+    ana = prettify_math_text(html_to_plain_text(question.analysis_html)[:300])
 
     topic_ctx = ""
     if topic:
-        f_txt = "；".join(topic.formulas[:5])
-        topic_ctx = f"\n所属考点：{topic.name}\n考点要点：{(topic.summary_md or '')[:320]}" + (f"\n核心公式：{f_txt}" if f_txt else "")
-
-    note_ctx = ""
-    if topic and topic.note_ids:
-        matched = [n for n in notes if n.id in topic.note_ids]
-        if matched:
-            note_ctx = "\n课堂笔记摘录：" + " | ".join((n.ocr_summary or n.raw_text)[:180] for n in matched[:2])
+        f_txt = "；".join(topic.formulas[:6])
+        topic_ctx = f"\n所属考点：{topic.name}\n考点要点：{(topic.summary_md or '')[:360]}" + (f"\n核心公式：{f_txt}" if f_txt else "")
+        # 注入与当前考点匹配的讲义小节原文（如分贝公式、易错警示），杜绝追问时脱离物理/数学定义胡编
+        t_q = f"{topic.name} {stem}"
+        for n in notes:
+            if topic.note_ids and n.id not in topic.note_ids:
+                continue
+            for sec in _split_note_sections(n):
+                _bid, sim = _tfidf_match_best(t_q, [("s", f"{sec['heading']} {' '.join(sec['formulas'])}", sec["body"])])
+                if sim >= 0.08 or (sec["heading"] and sec["heading"] in topic.name):
+                    topic_ctx += f"\n讲义原文依据：{prettify_math_text(sec['body'][:260])}"
+                    break
 
     hist_txt = ""
     if history:
-        turns = [f"{'同学追问' if h.get('role') == 'user' else 'AI 老师'}：{str(h.get('content') or '')[:260]}" for h in history[-4:]]
+        turns = [f"{'同学追问' if h.get('role') == 'user' else 'AI 助教'}：{str(h.get('content') or '')[:260]}" for h in history[-4:]]
         hist_txt = "\n\n【此前对话】\n" + "\n".join(turns)
 
     user_ask = (follow_up or "").strip()
     if user_ask:
-        task_instruction = f"现在同学针对这道题追问：「{user_ask}」。\n请直接用大白话+生活例子解答同学的疑惑，精准点破卡点，控制在 180~380 字。"
+        task_instruction = (
+            f"现在同学针对这道题追问：「{user_ask}」。\n"
+            "请严格依据上方【核心公式】与【讲义原文依据】给出科学准确的数学/物理本质解释，再配一个贴切的生活比喻（严禁违背数学定义瞎编数值！），不要寒暄，控制在 140~280 字。"
+        )
     else:
         task_instruction = (
-            "请用最通俗的大白话当面给同学讲透这道题，禁止只念参考答案！请严格按下面 3 点回答：\n"
-            "1. **为什么选这个答案**（一步步推明白，关键数值/概念怎么来的）\n"
-            "2. **其他选项/常见思路错在哪**（避坑指南）\n"
-            "3. **一句记住它**（一句话口诀或生活类比）"
+            "请直接切入正题（不要寒暄），用通俗透彻的大白话给同学讲透这道题，严格按以下 3 个小标题输出（共 160~300 字）：\n"
+            "### 1. 为什么选这个答案\n"
+            "结合核心公式与参考解析线索，一步步把具体换算和计算过程写清楚。\n"
+            "### 2. 考场最易踩的坑\n"
+            "只点破本题最典型的 1~2 个设错陷阱，**严禁把错误选项 A/B/C 逐条抄一遍说“不是某数”**！\n"
+            "### 3. 一句口诀秒记\n"
+            "总结一句 12~24 字对仗好记的通用做题方法口诀（例如“分贝除十作十幂，二底对数乘带宽”，严禁直接复读本题原数字！）。"
         )
 
     prompt = (
-        "你是一位极其擅长把复杂课程讲得通俗易懂的大学助教。\n"
+        "你是一位极其擅长把大学专业课讲得通透好懂的金牌助教。\n"
         f"【题目 ({question.question_type})】\n{stem}\n"
-        + (f"【选项】\n{opts_lines}\n" if opts_lines else "")
+        + (f"【选项（✅ 为正确答案）】\n{opts_lines}\n" if opts_lines else "")
         + f"【标准答案】{ans}\n"
-        + (f"【原题简析】{ana}\n" if ana else "")
+        + (f"【参考解析线索】{ana}\n" if ana else "")
         + topic_ctx
-        + note_ctx
         + hist_txt
         + f"\n\n{task_instruction}"
     )
-    reply = client.chat(prompt, timeout=90.0)
+    reply = _clean_tutor_reply(client.chat(prompt, timeout=90.0))
     return {
         "ok": True,
-        "answer_md": (reply or "").strip() or "（模型未返回内容，请重试）",
+        "answer_md": reply or "（模型未返回内容，请重试）",
         "model": profile.model,
     }
+
+
+def _simplify_trivial_mul(expr: str) -> str:
+    """化简小模型偶发输出的未计算简单乘法（如 '2 * 1000 Hz' -> '2000 Hz'）。"""
+    def _repl(m: re.Match) -> str:
+        try:
+            a = float(m.group(1))
+            b = float(m.group(2))
+            unit = m.group(3) or ""
+            prod = a * b
+            val_s = str(int(prod)) if prod.is_integer() else f"{prod:g}"
+            return f"{val_s}{unit}"
+        except Exception:
+            return m.group(0)
+
+    return re.sub(r"\b(\d+(?:\.\d+)?)\s*[*×]\s*(\d+(?:\.\d+)?)(\s*(?:Hz|kHz|MHz|kbps|Mbps|bit/s|s|ms|dB))?\b", _repl, expr)
+
+
+def _is_sane_variant(stem: str, corr: str, dists: list[str], ana: str) -> bool:
+    """确定性校验 AI 命制的变式题：拦截问法与选项类型错位、算式不等号自相矛盾、或答案未出现在解析结论中的废题。"""
+    if not stem or not corr or len(dists) < 2:
+        return False
+    # 1. 题干问“会发生什么/说明什么”但选项却是纯数值+单位 -> 题干选项错位
+    corr_is_num_unit = bool(re.match(r"^[\d./+\-\s]+(?:Hz|kHz|MHz|GHz|bit/s|bps|kbps|Mbps|s|ms|μs|dB|%)?$", corr, re.I))
+    if corr_is_num_unit and re.search(r"会发生什么|说明什么|意味着什么|属于哪种现象", stem):
+        return False
+    # 2. 校验解析中显式写出的数值大小比较是否成立（如拦截 "300 Hz < 2 × 100 = 200 Hz"）
+    for m in re.finditer(
+        r"(\d+(?:\.\d+)?)\s*(?:Hz|kHz|MHz|kbps|bps|s|ms|dB)?\s*([<>≤≥])\s*(?:\d+(?:\.\d+)?\s*[×*]\s*\d+(?:\.\d+)?\s*=\s*)?(\d+(?:\.\d+)?)",
+        ana,
+    ):
+        # 若两侧单位不同（如 kHz 与 Hz 混写）跳过简单数值比对
+        seg = m.group(0)
+        units_found = {u.lower() for u in re.findall(r"kHz|MHz|Hz|kbps|Mbps|bps|ms|s|dB", seg, re.I)}
+        if len(units_found) > 1:
+            continue
+        lhs, op, rhs = float(m.group(1)), m.group(2), float(m.group(3))
+        if (op == "<" and not (lhs < rhs)) or (op == ">" and not (lhs > rhs)) or (op == "≤" and not (lhs <= rhs)) or (op == "≥" and not (lhs >= rhs)):
+            return False
+    # 2b. 校验解析中显式写出的简单乘法与 10^(dB/10) 幂换算是否正确
+    for m_pow in re.finditer(r"10\^\(?(\d+)\s*/\s*10\)?\s*=\s*(\d+)", ana):
+        exp_num, val_num = int(m_pow.group(1)), int(m_pow.group(2))
+        if exp_num % 10 == 0 and (10 ** (exp_num // 10)) != val_num:
+            return False
+    for m_mul in re.finditer(r"(?<![.\d])(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)(?![.\d])", ana):
+        a_v, b_v, c_v = float(m_mul.group(1)), float(m_mul.group(2)), float(m_mul.group(3))
+        if a_v * b_v > 0 and abs(a_v * b_v - c_v) / max(1.0, a_v * b_v) > 0.06:
+            return False
+    # 3. 若正确选项含具体数字且解析中也含计算数字，正确选项的核心数字必须在解析中出现过
+    corr_nums = re.findall(r"\d+(?:\.\d+)?", corr)
+    ana_nums = re.findall(r"\d+(?:\.\d+)?", ana)
+    if corr_nums and len(ana_nums) >= 2:
+        if not any(cn in ana_nums for cn in corr_nums):
+            return False
+    return True
 
 
 def generate_practice_variants_with_ai(
@@ -1771,65 +2233,121 @@ def generate_practice_variants_with_ai(
     *,
     count: int = 2,
 ) -> list[Question]:
-    """根据当前考点的知识点与原题规律，举一反三生成可检验的新变式练习题。"""
+    """根据当前考点的知识点与原题规律，举一反三生成互斥准确、答案均衡分布且经确定性验算的新变式练习题。"""
     n_want = max(1, min(4, int(count or 2)))
     client = MultimodalModelClient(profile)
+    sample_stems_norm = [
+        re.sub(r"[\s\W_]+", "", html_to_plain_text(q.subject_html).lower())
+        for q in sample_questions
+    ]
     samples = "\n".join(
-        f"- [{q.question_type}] {html_to_plain_text(q.subject_html)[:160]} | 答:{html_to_plain_text(q.answer)[:60]}"
-        for q in sample_questions[:5]
+        f"- ({q.question_type}) {html_to_plain_text(q.subject_html)[:140]}"
+        for q in sample_questions[:4]
     )
     formulas = "；".join(topic.formulas[:5])
+    req_count = n_want + 1  # 多生成 1 道备选题，供确定性质量校验优中选优
     prompt = (
-        f"你是一位严谨的高校命题老师。请围绕考点《{topic.name}》全新命制 {n_want} 道「举一反三变式练习题」（不要照抄原题，要换数值、换问法或考查易混辨析）。\n"
-        f"考点精要：{(topic.summary_md or '')[:360]}\n"
+        f"你是一位严谨的高校命题老师。请围绕考点《{topic.name}》全新命制 {req_count} 道彼此不同的「举一反三变式练习题」（单选题）。\n"
+        "命题铁律：\n"
+        "1. 题干必须明确提问具体物理量数值、正确数学表达式或唯一正确专业结论（例如“最小采样频率 fs 为多少？”、“最大信道容量 C 为多少？”、“输出频谱等于？”；严禁出“是否能…”或“会发生什么”这类模糊问法，题干末尾严禁附带答案或出现“原题”字样）！\n"
+        "2. 必须先在 analysis 字段中一步步代入公式算出准确结果，再把与 analysis 最终结果完全一致的答案填入 correct_option！\n"
+        "3. 所有选项算式须化简为最终数值并带一致单位，三个 distractors 必须与 correct_option 互斥且各不相同。\n"
+        f"考点精要：{(topic.summary_md or '')[:320]}\n"
         + (f"核心公式：{formulas}\n" if formulas else "")
-        + (f"原题风格参考：\n{samples}\n\n" if samples else "\n")
-        + '请严格只输出一个 JSON 对象，格式如下：\n'
-        '{"variants": [{"question_type": "单选题", "stem": "新题题干", '
-        '"options": ["选项A内容", "选项B内容", "选项C内容", "选项D内容"], '
-        '"answer": "A", "analysis": "清晰解析"}]}'
+        + (f"已有题目参考（请换新数值如 6kHz/12kHz/5kHz/S/N=31 等计算，严禁照抄原题数值）：\n{samples}\n\n" if samples else "\n")
+        + f"请严格只输出一个 JSON 对象，variants 列表内包含 {req_count} 个完整的题目对象：\n"
+        '{"variants": [\n'
+        '  {"question_type": "单选题", "stem": "第1道换新数值正向代入公式求解题干", "analysis": "分步代入公式推导计算", "correct_option": "正确计算结果", "distractors": ["错解1", "错解2", "错解3"]},\n'
+        '  {"question_type": "单选题", "stem": "第2道换另一组新数值或考查核心性质表达式题干", "analysis": "分步代入公式推导计算", "correct_option": "正确计算结果", "distractors": ["错解1", "错解2", "错解3"]}\n'
+        "]}"
     )
-    raw = client.chat(prompt, timeout=90.0)
-    obj = _extract_json_from_llm(raw)
-    raw_list = obj.get("variants") if isinstance(obj, dict) else (obj if isinstance(obj, list) else [])
-    if not isinstance(raw_list, list) or not raw_list:
-        raise RuntimeError("AI 未生成有效的变式练习题 JSON，请重试")
 
     out: list[Question] = []
-    for item in raw_list[:n_want]:
-        if not isinstance(item, dict):
+    seen_stems: set[str] = set(sample_stems_norm)
+
+    for attempt in range(2):
+        if len(out) >= n_want:
+            break
+        raw = client.chat(prompt, timeout=90.0, json_mode=True)
+        obj = _extract_json_from_llm(raw)
+        if isinstance(obj, dict):
+            raw_list = obj.get("variants") or obj.get("questions") or obj.get("items") or ([obj] if (obj.get("stem") or obj.get("question")) else [])
+        elif isinstance(obj, list):
+            raw_list = obj
+        else:
+            raw_list = []
+        if not isinstance(raw_list, list) or not raw_list:
+            if attempt == 1 and not out:
+                raise RuntimeError("AI 未生成有效的变式练习题 JSON，请重试")
             continue
-        stem = str(item.get("stem") or item.get("title") or "").strip()
-        if not stem:
-            continue
-        qtype = str(item.get("question_type") or "单选题").strip()
-        raw_opts = item.get("options") or []
-        ans_raw = str(item.get("answer") or "A").strip()
-        ans_letters = set(re.findall(r"[A-H]", ans_raw.upper()))
-        opts: list[Option] = []
-        for idx, otxt in enumerate(raw_opts[:6]):
-            clean_o = re.sub(r"^\s*[A-H][.、．)\）:：]\s*", "", str(otxt)).strip()
-            if clean_o:
-                opts.append(Option(is_true=(chr(ord("A") + idx) in ans_letters), html=clean_o))
-        if opts and not any(o.is_true for o in opts):
-            opts[0].is_true = True
-            ans_raw = "A"
-        out.append(
-            Question(
-                id=f"ai_var_{uuid.uuid4().hex[:8]}",
-                question_type=qtype or ("单选题" if opts else "简答题"),
-                subject_html=f"<p>{html_lib.escape(stem)}</p>",
-                answer=ans_raw or "见解析",
-                has_options=bool(opts),
-                options=opts,
-                subject_name="AI 变式加练",
-                chapter_name=topic.name,
-                analysis_html=f"<p>{html_lib.escape(str(item.get('analysis') or '').strip())}</p>" if item.get("analysis") else "",
-                is_choice=bool(opts),
+
+        for v_idx, item in enumerate(raw_list[: req_count + 2]):
+            if len(out) >= n_want or not isinstance(item, dict):
+                continue
+            stem = prettify_math_text(str(item.get("stem") or item.get("question") or item.get("content") or item.get("title") or "").strip())
+            stem = re.sub(r"\s*\|\s*答[:：].*$", "", stem).strip()
+            stem = re.sub(r"^原题[^，,。；;]*[，,。；;]\s*", "", stem).strip()
+            if not stem:
+                continue
+            stem_fp = re.sub(r"[\s\W_]+", "", stem.lower())
+            if stem_fp in seen_stems:
+                continue
+
+            qtype = str(item.get("question_type") or "单选题").strip()
+            ana_clean = prettify_math_text(str(item.get("analysis") or "").strip())
+
+            if item.get("correct_option") is not None and isinstance(item.get("distractors"), list):
+                corr = _simplify_trivial_mul(prettify_math_text(re.sub(r"^\s*[A-H][.、．)\）:：]\s*", "", str(item["correct_option"])).strip()))
+                dists: list[str] = []
+                seen_opt = {corr.lower()}
+                corr_cjk_only = bool(re.search(r"[\u4e00-\u9fff]{2,}", corr) and not re.search(r"\d", corr))
+                for d in item.get("distractors") or []:
+                    dc = _simplify_trivial_mul(prettify_math_text(re.sub(r"^\s*[A-H][.、．)\）:：]\s*", "", str(d)).strip()))
+                    if not dc or dc.lower() in seen_opt:
+                        continue
+                    if corr_cjk_only and len(dc) >= 2 and (dc in corr or corr in dc):
+                        continue
+                    seen_opt.add(dc.lower())
+                    dists.append(dc)
+                if not _is_sane_variant(stem, corr, dists, ana_clean):
+                    continue
+                total_slots = min(4, 1 + len(dists))
+                pos = (sum(ord(c) for c in stem[:12]) + len(out) + 1) % total_slots
+                chosen_dists = dists[: total_slots - 1]
+                ordered = chosen_dists[:pos] + [corr] + chosen_dists[pos:]
+                ans_raw = chr(ord("A") + pos)
+                opts = [Option(is_true=(i == pos), html=txt) for i, txt in enumerate(ordered)]
+            else:
+                # 兼容旧式 options + answer 返回结构
+                raw_opts = item.get("options") or []
+                ans_raw = str(item.get("answer") or "A").strip()
+                ans_letters = set(re.findall(r"[A-H]", ans_raw.upper()))
+                opts = []
+                for idx_o, otxt in enumerate(raw_opts[:6]):
+                    clean_o = _simplify_trivial_mul(prettify_math_text(re.sub(r"^\s*[A-H][.、．)\）:：]\s*", "", str(otxt)).strip()))
+                    if clean_o:
+                        opts.append(Option(is_true=(chr(ord("A") + idx_o) in ans_letters), html=clean_o))
+                if opts and not any(o.is_true for o in opts):
+                    opts[0].is_true = True
+                    ans_raw = "A"
+
+            seen_stems.add(stem_fp)
+            out.append(
+                Question(
+                    id=f"ai_var_{uuid.uuid4().hex[:8]}",
+                    question_type=qtype or ("单选题" if opts else "简答题"),
+                    subject_html=f"<p>{html_lib.escape(stem)}</p>",
+                    answer=ans_raw or "见解析",
+                    has_options=bool(opts),
+                    options=opts,
+                    subject_name="AI 变式加练",
+                    chapter_name=topic.name,
+                    analysis_html=f"<p>{html_lib.escape(ana_clean)}</p>" if ana_clean else "",
+                    is_choice=bool(opts),
+                )
             )
-        )
     if not out:
-        raise RuntimeError("生成的变式题内容为空，请重试")
+        raise RuntimeError("生成的变式题未通过严谨性校验，请重试")
     return validate_questions(out)
 
 
@@ -2182,9 +2700,9 @@ def _render_topic_note_card_html(
         return ""
     note_parts: list[str] = []
     if tp.summary_md.strip():
-        note_parts.append(f"<div class='note-summary'>{html_lib.escape(tp.summary_md.strip())}</div>")
+        note_parts.append(f"<div class='note-summary'>{render_markdown_to_html(tp.summary_md.strip())}</div>")
     if tp.formulas:
-        f_items = "".join(f"<li>{html_lib.escape(f)}</li>" for f in tp.formulas)
+        f_items = "".join(f"<li><code>{html_lib.escape(prettify_math_text(f))}</code></li>" for f in tp.formulas)
         note_parts.append(f"<div class='formula-box'><strong>核心公式与结论：</strong><ul>{f_items}</ul></div>")
     if include_note_images:
         img_tags = []
@@ -2305,7 +2823,11 @@ def build_fused_topic_html(
         '.tp-count { font-size: 8.5pt; color: #64748b; }'
         '.note-card { background: #faf9f6; border: 1px solid #e2dfd7; border-radius: 6px; padding: 9pt 11pt; margin: 6pt 0 12pt; break-inside: avoid; }'
         '.note-head { font-size: 9pt; font-weight: 700; color: #1e6b4e; margin-bottom: 4pt; letter-spacing: 0.03em; }'
-        '.note-summary { white-space: pre-wrap; font-size: 9.8pt; color: #272624; line-height: 1.65; }'
+        '.note-summary { font-size: 9.8pt; color: #272624; line-height: 1.65; }'
+        '.note-summary .md-h { font-weight: 700; color: #141413; margin: 5pt 0 2pt; font-size: 10pt; }'
+        '.note-summary .md-p { margin: 0 0 4pt; }'
+        '.note-summary .md-list { margin: 2pt 0 4pt; padding-left: 15pt; } .note-summary .md-list li { margin: 2pt 0; }'
+        '.md-code, .formula-box code { font-family: "Cambria Math", "Consolas", "Microsoft YaHei UI", monospace; background: #f1f5f9; padding: 0.5pt 4pt; border-radius: 3px; font-size: 9.3pt; color: #0f172a; }'
         '.formula-box { margin-top: 6pt; padding: 6pt 8pt; background: #fff; border: 1px dashed #cbd5e1; border-radius: 4px; font-size: 9.5pt; }'
         '.formula-box ul { margin: 4pt 0 0; padding-left: 15pt; }'
         '.ans-check-box { margin: 10pt 0 14pt; padding: 8pt 11pt; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; }'
@@ -2362,6 +2884,48 @@ def _docx_para(
     return f'<w:p><w:pPr>{"".join(ppr_parts)}</w:pPr>{"".join(runs)}</w:p>'
 
 
+def _docx_md_para(
+    md_text: str,
+    *,
+    color: str = "141413",
+    size_half_pt: int = 20,
+    spacing_after: int = 90,
+    shade_fill: str = "",
+    left_border: str = "",
+) -> str:
+    """将带 **加粗** / 标题 / 列表符号的 Markdown 段落渲染为无裸星号的原生 Word XML 富文本段。"""
+    raw = prettify_math_text(_clean_xml_text(md_text)).replace("`", "")
+    lines = []
+    for ln in raw.split("\n"):
+        s = ln.strip()
+        if not s:
+            continue
+        s = re.sub(r"^#{1,4}\s+", "", s)
+        s = re.sub(r"^[-*]\s+", "• ", s)
+        lines.append(s)
+    ppr_parts = [f'<w:spacing w:after="{spacing_after}" w:line="320" w:lineRule="auto"/>']
+    if shade_fill:
+        ppr_parts.append(f'<w:shd w:val="clear" w:color="auto" w:fill="{shade_fill}"/>')
+    if left_border:
+        ppr_parts.append(f'<w:pBdr><w:left w:val="single" w:sz="18" w:space="8" w:color="{left_border}"/></w:pBdr>')
+    base_font = f'<w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei" w:hAnsi="Microsoft YaHei"/><w:color w:val="{color}"/><w:sz w:val="{size_half_pt}"/><w:szCs w:val="{size_half_pt}"/>'
+    runs: list[str] = []
+    for li, ln in enumerate(lines):
+        parts = re.split(r"(\*\*[^*]+\*\*)", ln)
+        for pt in parts:
+            if not pt:
+                continue
+            if pt.startswith("**") and pt.endswith("**") and len(pt) > 4:
+                rpr = f"<w:rPr>{base_font}<w:b/></w:rPr>"
+                runs.append(f'<w:r>{rpr}<w:t xml:space="preserve">{xml_escape(pt[2:-2])}</w:t></w:r>')
+            else:
+                rpr = f"<w:rPr>{base_font}</w:rPr>"
+                runs.append(f'<w:r>{rpr}<w:t xml:space="preserve">{xml_escape(pt)}</w:t></w:r>')
+        if li < len(lines) - 1:
+            runs.append("<w:r><w:br/></w:r>")
+    return f'<w:p><w:pPr>{"".join(ppr_parts)}</w:pPr>{"".join(runs)}</w:p>'
+
+
 def export_knowledge_to_docx(
     workspace: KnowledgeWorkspace,
     docx_path: str | Path,
@@ -2388,9 +2952,9 @@ def export_knowledge_to_docx(
         if not include_notes:
             return
         if tp.summary_md.strip():
-            body.append(_docx_para(f"【课堂笔记与考点精要】\n{tp.summary_md.strip()}", size_half_pt=20, shade_fill="F7F5F0", left_border="1E6B4E", spacing_after=100))
+            body.append(_docx_md_para(f"**【课堂笔记与考点精要】**\n{tp.summary_md.strip()}", size_half_pt=20, shade_fill="F7F5F0", left_border="1E6B4E", spacing_after=100))
         if tp.formulas:
-            body.append(_docx_para("核心公式与结论：\n" + "\n".join(f"• {f}" for f in tp.formulas), bold=True, color="1E6B4E", size_half_pt=20, shade_fill="FAF9F6", spacing_after=120))
+            body.append(_docx_para("核心公式与结论：\n" + "\n".join(f"• {prettify_math_text(f)}" for f in tp.formulas), bold=True, color="1E6B4E", size_half_pt=20, shade_fill="FAF9F6", spacing_after=120))
 
     def _emit_q(q: Question, idx_num: int, q_var: str):
         body.append(_docx_para(f"第 {idx_num} 题（{q.question_type} · {q.id}）", bold=True, size_half_pt=21, spacing_after=40))
@@ -2509,7 +3073,9 @@ def export_knowledge_to_xlsx(workspace: KnowledgeWorkspace, xlsx_path: str | Pat
 
     global_idx = 0
     for t_idx, tp in enumerate(workspace.topics, 1):
-        summary_rows.append([str(t_idx), tp.name, tp.importance, str(len(tp.question_ids)), tp.summary_md, " | ".join(tp.formulas)])
+        clean_sum = re.sub(r"\*\*([^*]+)\*\*", r"\1", prettify_math_text(tp.summary_md)).replace("`", "")
+        clean_fs = " | ".join(prettify_math_text(f) for f in tp.formulas)
+        summary_rows.append([str(t_idx), tp.name, tp.importance, str(len(tp.question_ids)), clean_sum, clean_fs])
         for qid in tp.question_ids:
             q = q_by_id.get(qid)
             if not q:
@@ -2604,18 +3170,20 @@ def export_knowledge_to_interactive_html(
             q = q_by_id.get(qid)
             if not q:
                 continue
+            true_cnt = sum(1 for o in (q.options or []) if o.is_true)
             q_items.append(
                 {
                     "id": q.id,
                     "type": q.question_type,
                     "is_choice": q.is_choice,
-                    "stem": html_to_plain_text(q.subject_html),
+                    "is_multi": bool(true_cnt > 1 or "多选" in (q.question_type or "")),
+                    "stem": prettify_math_text(html_to_plain_text(q.subject_html)),
                     "options": [
-                        {"label": chr(65 + i) if q.is_choice else str(i + 1), "text": html_to_plain_text(o.html), "is_true": bool(o.is_true)}
+                        {"label": chr(65 + i) if q.is_choice else str(i + 1), "text": prettify_math_text(html_to_plain_text(o.html)), "is_true": bool(o.is_true)}
                         for i, o in enumerate(q.options or [])
                     ],
-                    "answer": html_to_plain_text(q.answer),
-                    "analysis": html_to_plain_text(q.analysis_html),
+                    "answer": prettify_math_text(html_to_plain_text(q.answer)),
+                    "analysis": prettify_math_text(html_to_plain_text(q.analysis_html)),
                 }
             )
         payload_topics.append(
@@ -2623,8 +3191,8 @@ def export_knowledge_to_interactive_html(
                 "id": tp.id,
                 "name": tp.name,
                 "importance": tp.importance,
-                "summary": tp.summary_md if include_notes else "",
-                "formulas": tp.formulas if include_notes else [],
+                "summary_html": render_markdown_to_html(tp.summary_md) if include_notes else "",
+                "formulas": [prettify_math_text(f) for f in tp.formulas] if include_notes else [],
                 "images": note_imgs,
                 "questions": q_items,
             }
@@ -2633,44 +3201,72 @@ def export_knowledge_to_interactive_html(
     page = f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{html_lib.escape(workspace.title)} · 考点交互刷题讲义</title>
 <style>
-:root{{--bg:#f4f3ef;--paper:#fff;--ink:#141413;--muted:#6e6b65;--line:#e2dfd7;--jade:#1e6b4e;--red:#b91c1c;}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei UI",system-ui,sans-serif;}}
-.bar{{position:sticky;top:0;z-index:20;background:var(--paper);border-bottom:1px solid var(--line);padding:12px 22px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}}
-.bar h1{{margin:0;font-size:16px;}}.tabs{{display:flex;gap:8px;align-items:center;}}.btn{{border:1px solid var(--line);background:#faf9f6;padding:6px 14px;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;}}
-.btn.active{{background:var(--ink);color:#fff;border-color:var(--ink);}}.wrap{{max-width:1160px;margin:18px auto;padding:0 16px;display:grid;grid-template-columns:250px 1fr;gap:18px;}}
-.toc{{position:sticky;top:72px;align-self:start;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:12px;}}
-.toc a{{display:block;padding:6px 8px;border-radius:5px;color:var(--ink);text-decoration:none;font-size:13px;margin-bottom:4px;}}.toc a:hover{{background:#f4f3ef;}}
-.card{{background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:18px;margin-bottom:18px;}}.note{{background:#faf9f6;border-left:3px solid var(--jade);padding:12px 14px;border-radius:6px;margin:10px 0 16px;white-space:pre-wrap;line-height:1.65;}}
-.q{{border-top:1px dashed var(--line);padding:12px 0;}}.opt{{display:block;width:100%;text-align:left;padding:7px 10px;margin:5px 0;border:1px solid var(--line);background:#fff;border-radius:6px;cursor:pointer;font-size:13.5px;}}
-.opt.ok{{border-color:var(--jade);background:#ecfdf5;color:var(--jade);font-weight:600;}}.opt.bad{{border-color:var(--red);background:#fef2f2;color:var(--red);}}
-.ans{{margin-top:8px;padding:8px 10px;background:#f8fafc;border-radius:6px;font-size:13px;display:none;}}.ans.show{{display:block;}}
+:root{{--bg:#f5f5f7;--paper:#fff;--ink:#1d1d1f;--muted:#6e6e73;--line:#e5e5ea;--jade:#16a34a;--blue:#0071e3;--red:#dc2626;}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei UI",-apple-system,system-ui,sans-serif;}}
+.bar{{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);padding:12px 22px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;}}
+.bar h1{{margin:0;font-size:16px;}}.tabs{{display:flex;gap:8px;align-items:center;}}.btn{{border:1px solid var(--line);background:#fff;padding:6px 14px;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;}}
+.btn.active{{background:var(--blue);color:#fff;border-color:var(--blue);}}.wrap{{max-width:1160px;margin:18px auto;padding:0 16px;display:grid;grid-template-columns:250px 1fr;gap:18px;}}
+.toc{{position:sticky;top:72px;align-self:start;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px;}}
+.toc a{{display:block;padding:6px 8px;border-radius:6px;color:var(--ink);text-decoration:none;font-size:13px;margin-bottom:4px;}}.toc a:hover{{background:#f5f5f7;}}
+.card{{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:18px;}}.note{{background:#f8fafc;border-left:3.5px solid var(--jade);padding:12px 14px;border-radius:8px;margin:10px 0 16px;line-height:1.68;font-size:13.5px;}}
+.note .md-h{{font-weight:700;margin:6px 0 3px;}}.note .md-p{{margin:0 0 5px;}}.note .md-list{{margin:3px 0 6px;padding-left:18px;}}.note .md-code{{background:#e2e8f0;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;font-size:12.5px;}}
+.q{{border-top:1px dashed var(--line);padding:13px 0;}}.opt{{display:block;width:100%;text-align:left;padding:8px 11px;margin:5px 0;border:1px solid var(--line);background:#fff;border-radius:8px;cursor:pointer;font-size:13.5px;transition:all .12s;}}
+.opt.sel{{border-color:var(--blue);background:#eff6ff;font-weight:600;}}.opt.ok{{border-color:var(--jade);background:#f0fdf4;color:#15803d;font-weight:600;}}.opt.bad{{border-color:var(--red);background:#fef2f2;color:var(--red);}}
+.mini-btn{{border:1px solid var(--line);background:#f8fafc;padding:5px 11px;border-radius:6px;cursor:pointer;font-size:12.5px;font-weight:600;margin:6px 6px 0 0;}}
+.ans{{margin-top:8px;padding:9px 12px;background:#f8fafc;border-radius:8px;font-size:13px;display:none;line-height:1.6;}}.ans.show{{display:block;}}
 @media(max-width:820px){{.wrap{{grid-template-columns:1fr;}}.toc{{position:static;}}}}
 </style></head><body>
 <div class="bar"><h1>{html_lib.escape(workspace.title)} · 知识点+配套真题</h1><div class="tabs"><span id="stat" style="font-size:12.5px;color:var(--muted);"></span>
 <button class="btn active" id="mStudy" onclick="setMode('study')">📖 背题精讲模式</button><button class="btn" id="mQuiz" onclick="setMode('quiz')">✍️ 自测刷题模式</button></div></div>
 <div class="wrap"><nav class="toc" id="toc"></nav><main id="main"></main></div>
-<script>const DATA={safe_json};let MODE='study';const USER_PICK={{}};
+<script>const DATA={safe_json};let MODE='study';const USER_PICK={{}};const MULTI_DRAFT={{}};const REVEALED={{}};const SELF_MARK={{}};
 function esc(s){{return String(s||'').replace(/[&<>"]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));}}
 function setMode(m){{MODE=m;document.getElementById('mStudy').classList.toggle('active',m==='study');document.getElementById('mQuiz').classList.toggle('active',m==='quiz');render();}}
-function pickOpt(qid,idx){{USER_PICK[qid]=idx;render();}}
+function pickOpt(qid,idx,isMulti){{
+  if(MODE!=='quiz')return;
+  if(!isMulti){{USER_PICK[qid]=[idx];render();return;}}
+  if(USER_PICK[qid])return;
+  const cur=new Set(MULTI_DRAFT[qid]||[]);if(cur.has(idx))cur.delete(idx);else cur.add(idx);MULTI_DRAFT[qid]=Array.from(cur);render();
+}}
+function submitMulti(qid){{if((MULTI_DRAFT[qid]||[]).length){{USER_PICK[qid]=MULTI_DRAFT[qid].slice().sort();render();}}}}
+function revealOpen(qid){{REVEALED[qid]=true;render();}}
+function markOpen(qid,ok){{REVEALED[qid]=true;SELF_MARK[qid]=!!ok;render();}}
 function render(){{
   const toc=document.getElementById('toc'),main=document.getElementById('main');
   let tot=0,right=0,done=0;
   toc.innerHTML='<div style="font-weight:700;font-size:13px;margin-bottom:8px;">考点目录</div>'+DATA.topics.map((t,i)=>`<a href="#t_${{i}}">${{i+1}}. ${{esc(t.name)}} (${{t.questions.length}}题)</a>`).join('');
   main.innerHTML=DATA.topics.map((t,ti)=>`<section class="card" id="t_${{ti}}"><h2 style="margin:0 0 8px;font-size:16px;">${{ti+1}}. ${{esc(t.name)}} <small style="color:var(--jade);">[${{esc(t.importance)}}]</small></h2>`
-    +(t.summary||t.formulas.length?`<div class="note">${{esc(t.summary)}}${{t.formulas.length?'<br><b>核心公式：</b>'+t.formulas.map(esc).join(' · '):''}}</div>`:'')
+    +(t.summary_html||t.formulas.length?`<div class="note">${{t.summary_html||''}}${{t.formulas.length?'<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);"><b>核心公式：</b>'+t.formulas.map(f=>`<code class="md-code">${{esc(f)}}</code>`).join(' · ')+'</div>':''}}</div>`:'')
     +(t.images||[]).map(im=>`<figure style="display:inline-block;margin:4px 8px 8px 0;"><img src="${{esc(im.uri)}}" style="max-width:280px;border-radius:6px;border:1px solid var(--line);"><figcaption style="font-size:11px;color:var(--muted);">${{esc(im.title)}}</figcaption></figure>`).join('')
     +t.questions.map((q,qi)=>{{
-      tot++;const picked=USER_PICK[q.id];if(picked!==undefined){{done++;if(q.options[picked]&&q.options[picked].is_true)right++;}}
-      const showAns=MODE==='study'||picked!==undefined;
+      tot++;const hasOpts=q.options&&q.options.length>0;
+      const picked=USER_PICK[q.id];const draft=MULTI_DRAFT[q.id]||[];
+      let showAns=MODE==='study';
+      if(hasOpts&&picked!==undefined){{
+        done++;showAns=true;
+        const trueIdx=q.options.map((o,i)=>o.is_true?i:-1).filter(i=>i>=0);
+        if(picked.length===trueIdx.length&&picked.every((v,k)=>v===trueIdx[k]))right++;
+      }}else if(!hasOpts&&SELF_MARK[q.id]!==undefined){{
+        done++;showAns=true;if(SELF_MARK[q.id])right++;
+      }}else if(!hasOpts&&REVEALED[q.id]){{showAns=true;}}
+      let ctrl='';
+      if(MODE==='quiz'&&hasOpts&&q.is_multi&&picked===undefined){{
+        ctrl=`<button class="mini-btn" onclick="submitMulti('${{esc(q.id)}}')">确认多选答案</button>`;
+      }}else if(MODE==='quiz'&&!hasOpts){{
+        ctrl=REVEALED[q.id]?`<button class="mini-btn" onclick="markOpen('${{esc(q.id)}}',true)">✅ 我答对了</button><button class="mini-btn" onclick="markOpen('${{esc(q.id)}}',false)">❌ 记入待复习</button>`:`<button class="mini-btn" onclick="revealOpen('${{esc(q.id)}}')">👁 对照标准答案与解析</button>`;
+      }}
       return `<div class="q"><div><b>#${{qi+1}} [${{esc(q.type)}}]</b> ${{esc(q.stem)}}</div>`
         +q.options.map((o,oi)=>{{
-          let cls='opt';if(showAns&&o.is_true)cls+=' ok';else if(MODE==='quiz'&&picked===oi&&!o.is_true)cls+=' bad';
-          return `<button class="${{cls}}" onclick="pickOpt('${{esc(q.id)}}',${{oi}})">${{esc(o.label)}}. ${{esc(o.text)}}</button>`;
+          let cls='opt';
+          if(showAns&&o.is_true)cls+=' ok';
+          else if(MODE==='quiz'&&picked&&picked.includes(oi)&&!o.is_true)cls+=' bad';
+          else if(MODE==='quiz'&&!picked&&draft.includes(oi))cls+=' sel';
+          return `<button class="${{cls}}" onclick="pickOpt('${{esc(q.id)}}',${{oi}},${{!!q.is_multi}})">${{esc(o.label)}}. ${{esc(o.text)}}</button>`;
         }}).join('')
+        +ctrl
         +`<div class="ans ${{showAns?'show':''}}"><b>答案：</b>${{esc(q.answer)}}${{q.analysis?'<br><b>解析：</b>'+esc(q.analysis):''}}</div></div>`;
     }}).join('')+'</section>').join('');
-  document.getElementById('stat').textContent=MODE==='quiz'?`已作答 ${{done}}/${{tot}} · 正确 ${{right}} 题`:`共 ${{DATA.topics.length}} 考点 / ${{tot}} 题`;
+  document.getElementById('stat').textContent=MODE==='quiz'?`已判分 ${{done}}/${{tot}} · 正确 ${{right}} 题`:`共 ${{DATA.topics.length}} 考点 / ${{tot}} 题`;
 }}
 render();</script></body></html>"""
     out = Path(html_path)
@@ -2728,9 +3324,9 @@ def export_knowledge_to_anki_tsv(workspace: KnowledgeWorkspace, tsv_path: str | 
             front = f"<b>[考点精要] {html_lib.escape(tp.name)}</b>"
             back_parts = []
             if tp.summary_md.strip():
-                back_parts.append(html_lib.escape(tp.summary_md.strip()))
+                back_parts.append(render_markdown_to_html(tp.summary_md.strip()))
             if tp.formulas:
-                back_parts.append("<br><b>核心公式：</b><br>" + "<br>".join(html_lib.escape(f) for f in tp.formulas))
+                back_parts.append("<br><b>核心公式：</b><br>" + "<br>".join(f"<code>{html_lib.escape(prettify_math_text(f))}</code>" for f in tp.formulas))
             rows.append(f"{_cell(front)}\t{_cell(''.join(back_parts))}\t笔记精要卡片\t{_cell(tag)}")
 
         for qid in tp.question_ids:

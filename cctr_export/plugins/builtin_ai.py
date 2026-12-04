@@ -48,17 +48,17 @@ _GITHUB_MIRROR_PREFIXES = (
 )
 
 BUILTIN_MODELS: dict[str, dict] = {
-    "qwen25_1.5b": {
-        "key": "qwen25_1.5b",
-        "label": "极速轻享 · Qwen2.5-1.5B",
-        "badge": "🪶 超省内存",
-        "desc": "仅约 1 GB 下载，普通 8G 轻薄本秒级启动，适合文本题库归类、讲透题目与考前口诀整理",
+    "qwen3_1.7b": {
+        "key": "qwen3_1.7b",
+        "label": "极速轻享 · Qwen3-1.7B",
+        "badge": "🪶 超省内存 · 新一代",
+        "desc": "仅约 1.2 GB 下载，全新 Qwen3 架构推理更聪明，普通 8G 轻薄本秒级启动",
         "vision": False,
-        "size_mb": 1066,
-        "ram_gb": 1.4,
+        "size_mb": 1223,
+        "ram_gb": 1.5,
         "min_ram_gb": 4,
-        "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-        "model_file": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        "repo": "ggml-org/Qwen3-1.7B-GGUF",
+        "model_file": "Qwen3-1.7B-Q4_K_M.gguf",
         "mmproj_file": "",
     },
     "qwen25_vl_3b": {
@@ -207,7 +207,7 @@ def probe_hardware_tier() -> dict:
     elif ram_gb >= 12.0:
         recommended = "qwen25_vl_3b"
     else:
-        recommended = "qwen25_1.5b"
+        recommended = "qwen3_1.7b"
 
     safe_threads = min(8, max(2, cpu_count // 2))
     return {
@@ -738,7 +738,7 @@ class BuiltinAiManager:
         rec = hw["recommended_model"]
         if is_model_ready(rec):
             return rec
-        for k in ("qwen25_vl_3b", "qwen3_4b", "qwen25_1.5b", "qwen25_vl_7b"):
+        for k in ("qwen25_vl_3b", "qwen3_4b", "qwen3_1.7b", "qwen25_vl_7b"):
             if is_model_ready(k):
                 return k
         customs = list_custom_models()

@@ -152,7 +152,7 @@ class TaskEngine:
             if task.config:
                 try:
                     p0 = Practice.from_json(task.config[0]["practice"])
-                    first_name = p0.lesson_name or p0.practice_name
+                    first_name = (p0.practice_name or p0.lesson_name) if p0.courseid == "__local_bank__" else (p0.lesson_name or p0.practice_name)
                 except Exception:
                     pass
             scope_label = safe_archive_segment(first_name or "题库导出")

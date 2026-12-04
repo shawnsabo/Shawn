@@ -1707,7 +1707,7 @@ class DesktopBridge(QObject):
                 try:
                     p = Practice.from_json(cfg["practice"])
                     if idx_c == 0:
-                        first_title = p.lesson_name or p.practice_name
+                        first_title = (p.practice_name or p.lesson_name) if p.courseid == "__local_bank__" else (p.lesson_name or p.practice_name)
                     if p.question_count:
                         total_q += p.question_count
                 except Exception:
@@ -2020,8 +2020,17 @@ class DesktopBridge(QObject):
                 "question_type": q.question_type,
                 "chapter_name": q.chapter_name,
                 "subject_name": q.subject_name,
-                "stem_preview": html_to_plain_text(q.subject_html)[:180],
-                "answer_preview": html_to_plain_text(q.answer)[:90],
+                "stem_preview": html_to_plain_text(q.subject_html)[:220],
+                "answer_preview": html_to_plain_text(q.answer)[:110],
+                "analysis_preview": html_to_plain_text(q.analysis_html)[:160],
+                "options_preview": [
+                    {
+                        "label": chr(65 + idx) if q.is_choice else str(idx + 1),
+                        "text": html_to_plain_text(o.html)[:80],
+                        "is_true": bool(o.is_true),
+                    }
+                    for idx, o in enumerate((q.options or [])[:6])
+                ],
             }
             for q in ws.questions
         ]
