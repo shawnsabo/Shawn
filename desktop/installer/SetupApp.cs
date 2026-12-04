@@ -13,7 +13,7 @@ namespace CCTRCloudSetup
     internal static class SetupProgram
     {
         private const string AppDisplayName = "融智云考 · 印务台";
-        private const string AppVersion = "5.1.0";
+        private const string AppVersion = "5.5.0";
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
 
         [STAThread]
@@ -106,7 +106,7 @@ namespace CCTRCloudSetup
                 }
             }
 
-            log("正在高速解压独立运行环境 (_internal / Python / PySide6 / VC++ / OCR)...");
+            log("正在高速准备独立桌面程序（内置运行环境，免配 Python/VC++，稍候即刻就绪）...");
             onProgress(48);
             string tarExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
             if (!File.Exists(tarExe))

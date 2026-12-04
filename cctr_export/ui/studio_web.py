@@ -66,7 +66,9 @@ from ..plugins.ai_knowledge import (
     analyze_note_item,
     build_workbench_handoff_pack,
     classify_and_import_dropped_paths,
+    explain_question_with_ai,
     export_knowledge_bundle,
+    generate_practice_variants_with_ai,
     get_handoff_dir,
     import_note_file,
     import_note_from_data_uri,
@@ -79,6 +81,7 @@ from ..plugins.ai_knowledge import (
     probe_local_cli_agents,
     save_ai_config,
 )
+from ..plugins.builtin_ai import builtin_ai, download_builtin_ai, import_custom_gguf
 from ..core.kernels import (
     KERNEL_LABELS,
     cleanup_empty_legacy_output_dirs,
@@ -1431,17 +1434,123 @@ class _AiNoteAnalyzeWorker(QThread):
             self.done.emit(self._note.id, None, str(e))
 
 
+class _BuiltinAiDownloadWorker(QThread):
+    progress = Signal(int, str)
+    done = Signal(str)
+
+    def __init__(self, model_key: str, cancel_event: threading.Event):
+        super().__init__()
+        self._model_key = model_key
+        self._cancel_event = cancel_event
+
+    def run(self):
+        try:
+            res = download_builtin_ai(
+                self._model_key,
+                progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
+                cancel_event=self._cancel_event,
+            )
+            self.done.emit(json.dumps({"ok": True, **res, "status": builtin_ai.status()}, ensure_ascii=False))
+        except InterruptedError:
+            self.done.emit(json.dumps({"ok": False, "cancelled": True, "error": "已暂停下载（保留断点，下次可继续）", "status": builtin_ai.status()}, ensure_ascii=False))
+        except Exception as e:
+            self.done.emit(json.dumps({"ok": False, "error": str(e), "status": builtin_ai.status()}, ensure_ascii=False))
+
+
+class _AiExplainWorker(QThread):
+    done = Signal(str)
+
+    def __init__(
+        self,
+        question,
+        topic: KnowledgeTopic | None,
+        notes: list[NoteItem],
+        profile: ModelProfile,
+        *,
+        follow_up: str = "",
+        history: list[dict] | None = None,
+        use_builtin: bool = False,
+        model_key: str = "",
+    ):
+        super().__init__()
+        self._question = question
+        self._topic = topic
+        self._notes = list(notes)
+        self._profile = profile
+        self._follow_up = follow_up
+        self._history = list(history or [])
+        self._use_builtin = use_builtin
+        self._model_key = model_key
+
+    def run(self):
+        try:
+            prof = builtin_ai.get_model_profile(self._model_key) if self._use_builtin else self._profile
+            res = explain_question_with_ai(
+                self._question,
+                self._topic,
+                self._notes,
+                prof,
+                follow_up=self._follow_up,
+                history=self._history,
+            )
+            self.done.emit(json.dumps({"qid": self._question.id, **res}, ensure_ascii=False))
+        except Exception as e:
+            self.done.emit(json.dumps({"ok": False, "qid": self._question.id, "error": str(e)}, ensure_ascii=False))
+
+
+class _AiVariantGenWorker(QThread):
+    done = Signal(str, list, str)
+
+    def __init__(
+        self,
+        topic: KnowledgeTopic,
+        sample_questions: list,
+        profile: ModelProfile,
+        *,
+        count: int = 2,
+        use_builtin: bool = False,
+        model_key: str = "",
+    ):
+        super().__init__()
+        self._topic = topic
+        self._samples = list(sample_questions)
+        self._profile = profile
+        self._count = count
+        self._use_builtin = use_builtin
+        self._model_key = model_key
+
+    def run(self):
+        try:
+            prof = builtin_ai.get_model_profile(self._model_key) if self._use_builtin else self._profile
+            qs = generate_practice_variants_with_ai(self._topic, self._samples, prof, count=self._count)
+            self.done.emit(self._topic.id, qs, "")
+        except Exception as e:
+            self.done.emit(self._topic.id, [], str(e))
+
+
 class _AiFusionWorker(QThread):
     progress = Signal(int, str)
     done = Signal(object, str)
 
-    def __init__(self, questions: list, notes: list[NoteItem], profile: ModelProfile, mode: str, title: str):
+    def __init__(
+        self,
+        questions: list,
+        notes: list[NoteItem],
+        profile: ModelProfile,
+        mode: str,
+        title: str,
+        *,
+        scenario: str = "standard",
+        model_key: str = "",
+    ):
         super().__init__()
         self._questions = list(questions)
         self._notes = list(notes)
         self._profile = profile
         self._mode = mode
         self._title = title
+        self._scenario = scenario or "standard"
+        self._model_key = model_key
 
     def run(self):
         try:
@@ -1449,12 +1558,28 @@ class _AiFusionWorker(QThread):
                 self.progress.emit(50, "正在按章节与课堂笔记关键词离线智能聚类…")
                 ws = offline_classify_and_fuse(self._questions, self._notes, title=self._title)
                 self.progress.emit(100, "离线考点分类完成")
+            elif self._mode == "builtin":
+                prof = builtin_ai.get_model_profile(
+                    self._model_key,
+                    progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
+                    custom_prompt=self._profile.custom_prompt,
+                )
+                ws = ai_classify_and_fuse(
+                    self._questions,
+                    self._notes,
+                    prof,
+                    title=self._title,
+                    scenario=self._scenario,
+                    smart_fast=True,
+                    progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
+                )
             else:
                 ws = ai_classify_and_fuse(
                     self._questions,
                     self._notes,
                     self._profile,
                     title=self._title,
+                    scenario=self._scenario,
                     progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
                 )
             self.done.emit(ws, "")
@@ -1511,6 +1636,10 @@ class DesktopBridge(QObject):
     aiProgress = Signal(int, str)
     aiFusionDone = Signal(str)
     aiExportDone = Signal(str)
+    builtinAiProgress = Signal(int, str)
+    builtinAiStatusChanged = Signal(str)
+    aiExplainDone = Signal(str)
+    aiVariantsDone = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1518,6 +1647,7 @@ class DesktopBridge(QObject):
         self._workers: list[QThread] = []
         self._last_state_json = ""
         self._ai_ws = KnowledgeWorkspace()
+        self._builtin_dl_cancel: threading.Event | None = None
         try:
             cleanup_empty_legacy_output_dirs()
         except Exception:
@@ -1606,7 +1736,7 @@ class DesktopBridge(QObject):
     def getInitialState(self) -> str:
         settings = load_settings()
         payload = {
-            "version": "5.2.0",
+            "version": "5.5.0",
             "ocrAvailable": is_ocr_available(),
             "darkMode": bool(settings.get("dark_mode", False)),
             "exportDir": str(get_export_dir()),
@@ -1618,6 +1748,7 @@ class DesktopBridge(QObject):
             "aiWebPresets": [{"key": k, "label": v[0], "url": v[1]} for k, v in WEB_ASSISTANT_PRESETS.items()],
             "aiScenarioPresets": [{"key": k, **v} for k, v in PROMPT_SCENARIO_PRESETS.items()],
             "aiCliAgents": probe_local_cli_agents(),
+            "builtinAi": builtin_ai.status(),
             "aiWorkspace": self._ai_ws_payload(),
             **self._tasks_and_logs_payload(),
         }
@@ -2098,6 +2229,8 @@ class DesktopBridge(QObject):
             self.aiFusionDone.emit(json.dumps({"ok": False, "error": "未找到该条课堂笔记"}, ensure_ascii=False))
             return
         prof = save_ai_config(ModelProfile.from_dict(json.loads(cfg_json)))
+        if prof.preset == "builtin_local" or (not prof.api_key and prof.provider == "openai" and builtin_ai.status().get("readyModels")):
+            prof = builtin_ai.get_model_profile(prof.model if prof.preset == "builtin_local" else "")
         w = _AiNoteAnalyzeWorker(note, prof)
 
         def on_done(nid: str, updated, err: str):
@@ -2111,6 +2244,59 @@ class DesktopBridge(QObject):
         w.done.connect(on_done)
         self._keep_worker(w)
 
+    @Slot(result=str)
+    def getBuiltinAiStatus(self) -> str:
+        return json.dumps({"ok": True, **builtin_ai.status()}, ensure_ascii=False)
+
+    @Slot(str)
+    def downloadBuiltinAi(self, model_key: str):
+        key = (model_key or "").strip() or builtin_ai.default_ready_model_key()
+        if self._builtin_dl_cancel is not None:
+            self._builtin_dl_cancel.set()
+        cancel_ev = threading.Event()
+        self._builtin_dl_cancel = cancel_ev
+        w = _BuiltinAiDownloadWorker(key, cancel_ev)
+        w.progress.connect(self.builtinAiProgress.emit)
+
+        def on_done(raw: str):
+            self.builtinAiStatusChanged.emit(raw)
+
+        w.done.connect(on_done)
+        self._keep_worker(w)
+
+    @Slot(result=str)
+    def cancelBuiltinAiDownload(self) -> str:
+        if self._builtin_dl_cancel is not None:
+            self._builtin_dl_cancel.set()
+        return json.dumps({"ok": True}, ensure_ascii=False)
+
+    @Slot(result=str)
+    def stopBuiltinAi(self) -> str:
+        builtin_ai.stop()
+        st = {"ok": True, **builtin_ai.status()}
+        self.builtinAiStatusChanged.emit(json.dumps(st, ensure_ascii=False))
+        return json.dumps(st, ensure_ascii=False)
+
+    @Slot()
+    def importCustomGgufModel(self):
+        QTimer.singleShot(0, self._pick_custom_gguf)
+
+    def _pick_custom_gguf(self):
+        fp, _ = QFileDialog.getOpenFileName(
+            self._main_win(),
+            "选择本地 GGUF 模型文件",
+            "",
+            "GGUF 模型文件 (*.gguf);;所有文件 (*.*)",
+        )
+        if not fp:
+            return
+        try:
+            ent = import_custom_gguf(fp)
+            st = {"ok": True, "imported": ent, "status": builtin_ai.status()}
+            self.builtinAiStatusChanged.emit(json.dumps(st, ensure_ascii=False))
+        except Exception as e:
+            self.builtinAiStatusChanged.emit(json.dumps({"ok": False, "error": str(e), "status": builtin_ai.status()}, ensure_ascii=False))
+
     @Slot(str)
     def runAiFusion(self, payload_json: str):
         try:
@@ -2119,13 +2305,15 @@ class DesktopBridge(QObject):
                 self.aiFusionDone.emit(json.dumps({"ok": False, "error": "请先导入或从归档/工作台载入一套题库"}, ensure_ascii=False))
                 return
             mode = str(body.get("mode") or "ai")
+            scenario = str(body.get("scenario") or "standard")
+            model_key = str(body.get("modelKey") or "").strip()
             title = str(body.get("title") or self._ai_ws.title or "考点智能融合").strip()
             prof = save_ai_config(ModelProfile.from_dict(body.get("profile") or {}))
         except Exception as e:
             self.aiFusionDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return
 
-        w = _AiFusionWorker(self._ai_ws.questions, self._ai_ws.notes, prof, mode, title)
+        w = _AiFusionWorker(self._ai_ws.questions, self._ai_ws.notes, prof, mode, title, scenario=scenario, model_key=model_key)
         w.progress.connect(self.aiProgress.emit)
 
         def on_done(ws, err: str):
@@ -2134,6 +2322,8 @@ class DesktopBridge(QObject):
                 return
             self._ai_ws = ws
             self._emit_ai_ws()
+            if mode == "builtin":
+                self.builtinAiStatusChanged.emit(json.dumps({"ok": True, "status": builtin_ai.status()}, ensure_ascii=False))
             self.aiFusionDone.emit(
                 json.dumps(
                     {
@@ -2143,6 +2333,86 @@ class DesktopBridge(QObject):
                     ensure_ascii=False,
                 )
             )
+
+        w.done.connect(on_done)
+        self._keep_worker(w)
+
+    @Slot(str)
+    def explainAiQuestion(self, payload_json: str):
+        try:
+            body = json.loads(payload_json)
+            qid = str(body.get("qid") or "").strip()
+            q = next((x for x in self._ai_ws.questions if x.id == qid), None)
+            if not q:
+                self.aiExplainDone.emit(json.dumps({"ok": False, "qid": qid, "error": "未找到该题目"}, ensure_ascii=False))
+                return
+            topic = next((t for t in self._ai_ws.topics if qid in (t.question_ids or [])), None)
+            follow_up = str(body.get("followUp") or "")
+            history = body.get("history") or []
+            use_builtin = bool(body.get("useBuiltin", True))
+            model_key = str(body.get("modelKey") or "").strip()
+            prof = ModelProfile.from_dict(body.get("profile") or load_ai_config().to_dict())
+            if use_builtin and not builtin_ai.status().get("readyModels"):
+                # 若内置模型尚未下载，自动尝试回退到用户已配置的云端/Ollama模型（若可用）
+                if prof.api_key or prof.provider in ("ollama", "cli"):
+                    use_builtin = False
+                else:
+                    self.aiExplainDone.emit(json.dumps({"ok": False, "qid": qid, "error": "请先点击 Step 2「✨ 一键开启内置 AI」或填入 API Key"}, ensure_ascii=False))
+                    return
+        except Exception as e:
+            self.aiExplainDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+            return
+
+        w = _AiExplainWorker(q, topic, self._ai_ws.notes, prof, follow_up=follow_up, history=history, use_builtin=use_builtin, model_key=model_key)
+
+        def on_done(raw: str):
+            if use_builtin:
+                self.builtinAiStatusChanged.emit(json.dumps({"ok": True, "status": builtin_ai.status()}, ensure_ascii=False))
+            self.aiExplainDone.emit(raw)
+
+        w.done.connect(on_done)
+        self._keep_worker(w)
+
+    @Slot(str)
+    def generateTopicVariants(self, payload_json: str):
+        try:
+            body = json.loads(payload_json)
+            tid = str(body.get("topicId") or "").strip()
+            topic = next((t for t in self._ai_ws.topics if t.id == tid), None)
+            if not topic:
+                self.aiVariantsDone.emit(json.dumps({"ok": False, "topicId": tid, "error": "未找到当前考点"}, ensure_ascii=False))
+                return
+            count = int(body.get("count") or 2)
+            use_builtin = bool(body.get("useBuiltin", True))
+            model_key = str(body.get("modelKey") or "").strip()
+            prof = ModelProfile.from_dict(body.get("profile") or load_ai_config().to_dict())
+            if use_builtin and not builtin_ai.status().get("readyModels"):
+                if prof.api_key or prof.provider in ("ollama", "cli"):
+                    use_builtin = False
+                else:
+                    self.aiVariantsDone.emit(json.dumps({"ok": False, "topicId": tid, "error": "请先点击「✨ 一键开启内置 AI」或配置云端模型"}, ensure_ascii=False))
+                    return
+            q_by_id = {q.id: q for q in self._ai_ws.questions}
+            samples = [q_by_id[qid] for qid in (topic.question_ids or [])[:5] if qid in q_by_id]
+        except Exception as e:
+            self.aiVariantsDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+            return
+
+        w = _AiVariantGenWorker(topic, samples, prof, count=count, use_builtin=use_builtin, model_key=model_key)
+
+        def on_done(target_tid: str, new_qs: list, err: str):
+            if err or not new_qs:
+                self.aiVariantsDone.emit(json.dumps({"ok": False, "topicId": target_tid, "error": err or "生成失败"}, ensure_ascii=False))
+                return
+            self._ai_ws.questions.extend(new_qs)
+            for tp in self._ai_ws.topics:
+                if tp.id == target_tid:
+                    tp.question_ids.extend(nq.id for nq in new_qs)
+                    break
+            self._emit_ai_ws()
+            if use_builtin:
+                self.builtinAiStatusChanged.emit(json.dumps({"ok": True, "status": builtin_ai.status()}, ensure_ascii=False))
+            self.aiVariantsDone.emit(json.dumps({"ok": True, "topicId": target_tid, "added": len(new_qs), "message": f"已为本考点新生成 {len(new_qs)} 道变式练手题！"}, ensure_ascii=False))
 
         w.done.connect(on_done)
         self._keep_worker(w)
@@ -2546,5 +2816,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._bridge.stop_workers()
+        builtin_ai.stop()
         engine.shutdown()
         super().closeEvent(event)

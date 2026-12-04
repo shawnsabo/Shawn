@@ -47,6 +47,12 @@ from ..core.kernels import get_export_dir, load_settings, save_settings
 from ..core.models import Option, Question
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "builtin_local": {
+        "label": "内置离线 AI（Qwen2.5 / Qwen3 · 免 Key 自动调度）",
+        "provider": "openai",
+        "base_url": "http://127.0.0.1:11435/v1",
+        "model": "qwen25_1.5b",
+    },
     "qwen_api": {
         "label": "阿里云百炼 · 通义千问 (qwen-vl-max)",
         "provider": "openai",
@@ -1440,15 +1446,27 @@ def offline_classify_and_fuse(questions: list[Question], notes: list[NoteItem], 
     )
 
 
+def _downscale_image_data_uri(data_uri: str, max_edge: int = 1024) -> str:
+    if not data_uri or "," not in data_uri:
+        return data_uri
+    try:
+        raw = base64.b64decode(data_uri.split(",", 1)[1])
+        return _encode_note_image_data_uri(raw, max_edge=max_edge, enhance=False)
+    except Exception:
+        return data_uri
+
+
 def ai_classify_and_fuse(
     questions: list[Question],
     notes: list[NoteItem],
     profile: ModelProfile,
     *,
     title: str = "AI 考点智能融合",
+    scenario: str = "standard",
+    smart_fast: bool = False,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> KnowledgeWorkspace:
-    """使用多模态大模型先识图读笔记，再按考点大纲对全量题目智能分类与知识点融合。"""
+    """使用多模态/本地内置大模型先识图读笔记，再按考点大纲对全量题目智能分类与知识点融合。"""
     ws_tmp = KnowledgeWorkspace(title=title, questions=list(questions), notes=list(notes))
     report = preprocess_workspace_materials(ws_tmp)
     items = ws_tmp.questions
@@ -1458,6 +1476,118 @@ def ai_classify_and_fuse(
     def _report(pct: int, msg: str):
         if progress_cb:
             progress_cb(pct, msg)
+
+    sc_key = scenario if scenario in PROMPT_SCENARIO_PRESETS else "standard"
+    sc_cfg = PROMPT_SCENARIO_PRESETS[sc_key]
+
+    if smart_fast:
+        # 1. 板书图片先做紧凑缩放再交由本地视觉模型识图（纯文本模型则优雅跳过不报错）
+        processed_notes: list[NoteItem] = []
+        for idx, note in enumerate(notes):
+            if note.ocr_summary or (note.source_type != "image" and not note.raw_text.strip()):
+                processed_notes.append(note)
+                continue
+            _report(10 + int(20 * idx / max(1, len(notes))), f"正在用内置 AI 解析课堂笔记：{note.title}…")
+            if note.source_type == "image" and note.image_data_uri:
+                compact_note = NoteItem(**{**note.to_dict(), "image_data_uri": _downscale_image_data_uri(note.image_data_uri, max_edge=1024)})
+                try:
+                    analyzed = analyze_note_item(compact_note, client)
+                    analyzed.image_data_uri = note.image_data_uri
+                    processed_notes.append(analyzed)
+                except Exception:
+                    processed_notes.append(note)
+            else:
+                # 文本笔记已由预处理提取关键要点和公式，若较长且未总结则快速提炼一次
+                try:
+                    processed_notes.append(analyze_note_item(note, client))
+                except Exception:
+                    processed_notes.append(note)
+
+        # 2. 用本地 TF-IDF + 章节聚类建立 100% 零漏题零幻觉基线分组
+        _report(34, "正在用 TF-IDF 语义引擎无损聚合题库与笔记分组…")
+        base_ws = offline_classify_and_fuse(items, processed_notes, title=title)
+        raw_topics = list(base_ws.topics)
+        if len(raw_topics) > 12:
+            raw_topics.sort(key=lambda t: len(t.question_ids), reverse=True)
+            kept = raw_topics[:11]
+            tail = raw_topics[11:]
+            merged_qids = [qid for t in tail for qid in t.question_ids]
+            merged_nids = list(dict.fromkeys(nid for t in tail for nid in t.note_ids))
+            kept.append(
+                KnowledgeTopic(
+                    id="tp_12",
+                    name="其他综合考点与补充练习",
+                    importance="基础了解",
+                    summary_md="\n\n".join(t.summary_md for t in tail[:4] if t.summary_md)[:900],
+                    formulas=list(dict.fromkeys(f for t in tail for f in t.formulas))[:6],
+                    note_ids=merged_nids,
+                    question_ids=merged_qids,
+                )
+            )
+            raw_topics = kept
+
+        q_by_id = {q.id: q for q in items}
+        n_by_id = {n.id: n for n in processed_notes}
+        extra_hint = f"\n附加偏好：{profile.custom_prompt}" if profile.custom_prompt else ""
+
+        enriched_topics: list[KnowledgeTopic] = []
+        for idx, tp in enumerate(raw_topics, 1):
+            pct = 40 + int(54 * (idx - 1) / max(1, len(raw_topics)))
+            _report(pct, f"内置 AI 正在精讲第 {idx}/{len(raw_topics)} 个考点：{tp.name}…")
+            q_samples = [q_by_id[qid] for qid in tp.question_ids[:6] if qid in q_by_id]
+            sample_txt = "\n".join(
+                f"- {html_to_plain_text(q.subject_html)[:110]} [答:{html_to_plain_text(q.answer)[:45]}]"
+                for q in q_samples
+            )
+            note_txt = "\n".join(
+                f"- 《{n_by_id[nid].title}》：{(n_by_id[nid].ocr_summary or n_by_id[nid].raw_text)[:320]}"
+                for nid in tp.note_ids[:3]
+                if nid in n_by_id
+            )
+            prompt = (
+                f"{sc_cfg['role']}（模式：{sc_cfg['label']}）。\n"
+                f"任务：针对下面这组考点与配套真题（共 {len(tp.question_ids)} 题），"
+                f"写出简明准确、让学生一眼看懂的中文考前精讲。{sc_cfg['instruction']}{extra_hint}\n"
+                '请尽量输出 JSON：{"name": "精准考点标题(不超过18字)", '
+                '"importance": "核心高频|重要掌握|基础了解", '
+                '"summary_md": "精要讲解与易错口诀(Markdown，120~350字)", '
+                '"formulas": ["公式或核心结论1"]}\n\n'
+                f"原始分组：{tp.name}\n"
+                + (f"匹配课堂笔记：\n{note_txt}\n" if note_txt else "")
+                + f"代表真题抽样：\n{sample_txt}"
+            )
+            try:
+                raw_out = client.chat(prompt, timeout=90.0)
+                obj = _extract_json_from_llm(raw_out)
+                if isinstance(obj, dict):
+                    tp.name = str(obj.get("name") or tp.name).strip()[:30] or tp.name
+                    imp_val = str(obj.get("importance") or tp.importance).strip()
+                    if imp_val in ("核心高频", "重要掌握", "基础了解"):
+                        tp.importance = imp_val
+                    if str(obj.get("summary_md") or "").strip():
+                        tp.summary_md = str(obj["summary_md"]).strip()
+                    if isinstance(obj.get("formulas"), list) and obj["formulas"]:
+                        tp.formulas = list(dict.fromkeys([*(tp.formulas or []), *(str(x).strip() for x in obj["formulas"] if str(x).strip())]))[:8]
+            except Exception:
+                # 若本地模型输出非严格 JSON，直接将其自然语言讲解内容融合进 summary_md，不中断流程
+                try:
+                    if "raw_out" in locals() and str(raw_out).strip():
+                        cleaned_out = re.sub(r"```[a-zA-Z]*", "", str(raw_out)).replace("```", "").strip()
+                        if len(cleaned_out) >= 24:
+                            tp.summary_md = cleaned_out[:1000]
+                except Exception:
+                    pass
+            enriched_topics.append(tp)
+
+        _report(98, f"内置 AI 已完成 {len(items)} 题 / {len(enriched_topics)} 个考点的精讲重组！")
+        return KnowledgeWorkspace(
+            title=title,
+            source_label=f"内置 AI ({profile.model})",
+            questions=items,
+            notes=processed_notes,
+            topics=enriched_topics,
+            preprocess_report=report,
+        )
 
     # 1. 多模态识别/提炼未分析的笔记
     processed_notes: list[NoteItem] = []
@@ -1567,6 +1697,140 @@ def ai_classify_and_fuse(
         topics=non_empty_topics or topics,
         preprocess_report=report,
     )
+
+
+def explain_question_with_ai(
+    question: Question,
+    topic: KnowledgeTopic | None,
+    notes: list[NoteItem],
+    profile: ModelProfile,
+    *,
+    follow_up: str = "",
+    history: list[dict] | None = None,
+) -> dict:
+    """单题大白话费曼精讲 + 支持连续追问答疑。"""
+    client = MultimodalModelClient(profile)
+    stem = html_to_plain_text(question.subject_html)[:500]
+    opts_lines = "\n".join(
+        f"  {chr(65 + i)}. {html_to_plain_text(o.html)[:120]}"
+        for i, o in enumerate(question.options[:8])
+    )
+    ans = html_to_plain_text(question.answer)[:200]
+    ana = html_to_plain_text(question.analysis_html)[:280]
+
+    topic_ctx = ""
+    if topic:
+        f_txt = "；".join(topic.formulas[:5])
+        topic_ctx = f"\n所属考点：{topic.name}\n考点要点：{(topic.summary_md or '')[:320]}" + (f"\n核心公式：{f_txt}" if f_txt else "")
+
+    note_ctx = ""
+    if topic and topic.note_ids:
+        matched = [n for n in notes if n.id in topic.note_ids]
+        if matched:
+            note_ctx = "\n课堂笔记摘录：" + " | ".join((n.ocr_summary or n.raw_text)[:180] for n in matched[:2])
+
+    hist_txt = ""
+    if history:
+        turns = [f"{'同学追问' if h.get('role') == 'user' else 'AI 老师'}：{str(h.get('content') or '')[:260]}" for h in history[-4:]]
+        hist_txt = "\n\n【此前对话】\n" + "\n".join(turns)
+
+    user_ask = (follow_up or "").strip()
+    if user_ask:
+        task_instruction = f"现在同学针对这道题追问：「{user_ask}」。\n请直接用大白话+生活例子解答同学的疑惑，精准点破卡点，控制在 180~380 字。"
+    else:
+        task_instruction = (
+            "请用最通俗的大白话当面给同学讲透这道题，禁止只念参考答案！请严格按下面 3 点回答：\n"
+            "1. **为什么选这个答案**（一步步推明白，关键数值/概念怎么来的）\n"
+            "2. **其他选项/常见思路错在哪**（避坑指南）\n"
+            "3. **一句记住它**（一句话口诀或生活类比）"
+        )
+
+    prompt = (
+        "你是一位极其擅长把复杂课程讲得通俗易懂的大学助教。\n"
+        f"【题目 ({question.question_type})】\n{stem}\n"
+        + (f"【选项】\n{opts_lines}\n" if opts_lines else "")
+        + f"【标准答案】{ans}\n"
+        + (f"【原题简析】{ana}\n" if ana else "")
+        + topic_ctx
+        + note_ctx
+        + hist_txt
+        + f"\n\n{task_instruction}"
+    )
+    reply = client.chat(prompt, timeout=90.0)
+    return {
+        "ok": True,
+        "answer_md": (reply or "").strip() or "（模型未返回内容，请重试）",
+        "model": profile.model,
+    }
+
+
+def generate_practice_variants_with_ai(
+    topic: KnowledgeTopic,
+    sample_questions: list[Question],
+    profile: ModelProfile,
+    *,
+    count: int = 2,
+) -> list[Question]:
+    """根据当前考点的知识点与原题规律，举一反三生成可检验的新变式练习题。"""
+    n_want = max(1, min(4, int(count or 2)))
+    client = MultimodalModelClient(profile)
+    samples = "\n".join(
+        f"- [{q.question_type}] {html_to_plain_text(q.subject_html)[:160]} | 答:{html_to_plain_text(q.answer)[:60]}"
+        for q in sample_questions[:5]
+    )
+    formulas = "；".join(topic.formulas[:5])
+    prompt = (
+        f"你是一位严谨的高校命题老师。请围绕考点《{topic.name}》全新命制 {n_want} 道「举一反三变式练习题」（不要照抄原题，要换数值、换问法或考查易混辨析）。\n"
+        f"考点精要：{(topic.summary_md or '')[:360]}\n"
+        + (f"核心公式：{formulas}\n" if formulas else "")
+        + (f"原题风格参考：\n{samples}\n\n" if samples else "\n")
+        + '请严格只输出一个 JSON 对象，格式如下：\n'
+        '{"variants": [{"question_type": "单选题", "stem": "新题题干", '
+        '"options": ["选项A内容", "选项B内容", "选项C内容", "选项D内容"], '
+        '"answer": "A", "analysis": "清晰解析"}]}'
+    )
+    raw = client.chat(prompt, timeout=90.0)
+    obj = _extract_json_from_llm(raw)
+    raw_list = obj.get("variants") if isinstance(obj, dict) else (obj if isinstance(obj, list) else [])
+    if not isinstance(raw_list, list) or not raw_list:
+        raise RuntimeError("AI 未生成有效的变式练习题 JSON，请重试")
+
+    out: list[Question] = []
+    for item in raw_list[:n_want]:
+        if not isinstance(item, dict):
+            continue
+        stem = str(item.get("stem") or item.get("title") or "").strip()
+        if not stem:
+            continue
+        qtype = str(item.get("question_type") or "单选题").strip()
+        raw_opts = item.get("options") or []
+        ans_raw = str(item.get("answer") or "A").strip()
+        ans_letters = set(re.findall(r"[A-H]", ans_raw.upper()))
+        opts: list[Option] = []
+        for idx, otxt in enumerate(raw_opts[:6]):
+            clean_o = re.sub(r"^\s*[A-H][.、．)\）:：]\s*", "", str(otxt)).strip()
+            if clean_o:
+                opts.append(Option(is_true=(chr(ord("A") + idx) in ans_letters), html=clean_o))
+        if opts and not any(o.is_true for o in opts):
+            opts[0].is_true = True
+            ans_raw = "A"
+        out.append(
+            Question(
+                id=f"ai_var_{uuid.uuid4().hex[:8]}",
+                question_type=qtype or ("单选题" if opts else "简答题"),
+                subject_html=f"<p>{html_lib.escape(stem)}</p>",
+                answer=ans_raw or "见解析",
+                has_options=bool(opts),
+                options=opts,
+                subject_name="AI 变式加练",
+                chapter_name=topic.name,
+                analysis_html=f"<p>{html_lib.escape(str(item.get('analysis') or '').strip())}</p>" if item.get("analysis") else "",
+                is_choice=bool(opts),
+            )
+        )
+    if not out:
+        raise RuntimeError("生成的变式题内容为空，请重试")
+    return validate_questions(out)
 
 
 def build_workbench_handoff_pack(

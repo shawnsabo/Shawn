@@ -24,8 +24,11 @@ const Store = {
   lastLogsSig: '',
   aiPresets: [],
   aiCliAgents: [],
-  aiMode: 'web',
+  aiMode: 'builtin',
   aiScenario: 'standard',
+  builtinAi: null,
+  selectedBuiltinModel: '',
+  aiExplanations: {},
   aiEditMode: false,
   aiWorkspace: { title: '考点智能融合复习讲义', source_label: '', questionCount: 0, questions: [], notes: [], topics: [] },
   activeAiTopicIdx: 0,
@@ -591,9 +594,81 @@ function initAiPluginUI(state) {
       : (cfg.provider === 'cli' ? `CLI: ${cfg.base_url || 'codebuddy'}` : '待选择本机 CLI 或 Ollama');
   }
   renderCliAgentPills();
+  if (state.builtinAi) {
+    applyBuiltinAiStatus(state.builtinAi);
+  }
+  switchAiMode(Store.aiMode || 'builtin');
   if (state.aiWorkspace) {
     Store.aiWorkspace = state.aiWorkspace;
     renderAiWorkspace();
+  }
+}
+
+function applyBuiltinAiStatus(st) {
+  if (!st || typeof st !== 'object') return;
+  Store.builtinAi = st;
+  if (!Store.selectedBuiltinModel || !(st.models || []).some(m => m.key === Store.selectedBuiltinModel)) {
+    Store.selectedBuiltinModel = st.defaultModelKey || (st.hardware && st.hardware.recommended_model) || 'qwen25_vl_3b';
+  }
+  renderBuiltinAiUI();
+}
+
+function renderBuiltinAiUI() {
+  const st = Store.builtinAi;
+  if (!st) return;
+  const hw = st.hardware || {};
+  const pill = qs('builtinStatusPill');
+  const hwBadge = qs('builtinHwBadge');
+  const stopBtn = qs('stopBuiltinBtn');
+  const cards = qs('aiModelCards');
+  const actBtn = qs('builtinActionBtn');
+  const selKey = Store.selectedBuiltinModel;
+  const selModel = (st.models || []).find(m => m.key === selKey) || (st.models || [])[0];
+
+  if (hwBadge) {
+    const gpuTxt = hw.has_gpu ? `GPU (${hw.gpu_name || 'Vulkan'})` : `${hw.cpu_count || 4}核 CPU`;
+    hwBadge.textContent = `${hw.ram_gb || 8}GB 内存 · ${gpuTxt}`;
+  }
+  if (pill) {
+    if (st.running) {
+      pill.className = 'builtin-status-pill live';
+      pill.textContent = `● 运行中 · ${st.activeModelLabel || selKey} (${st.backend || '本地'})`;
+    } else if (selModel && selModel.ready) {
+      pill.className = 'builtin-status-pill sleep';
+      pill.textContent = '🌙 休眠省电（0MB 内存，用时秒级唤醒）';
+    } else {
+      pill.className = 'builtin-status-pill';
+      pill.textContent = '○ 待下载模型（仅首次需要，国内镜像直连）';
+    }
+  }
+  if (stopBtn) stopBtn.style.display = st.running ? 'inline-flex' : 'none';
+
+  if (cards) {
+    cards.innerHTML = (st.models || []).map(m => {
+      const isSel = m.key === selKey;
+      const badgeCls = m.ready ? 'ready' : (m.recommended ? 'rec' : '');
+      const badgeTxt = m.ready ? '✓ 已就绪' : (m.recommended ? '★ 匹配本机' : escapeHtml(m.badge || ''));
+      return `
+        <button type="button" class="ai-model-card ${isSel ? 'selected' : ''}" data-action="select-builtin-model" data-model-key="${escapeHtml(m.key)}">
+          <div class="ai-model-top">
+            <span class="ai-model-badge ${badgeCls}">${badgeTxt}</span>
+            ${m.vision ? '<span style="color:var(--jade);font-weight:600;">📷 识板书</span>' : ''}
+          </div>
+          <strong>${escapeHtml(m.label)}</strong>
+          <span class="m-desc">${escapeHtml(m.desc || '')}</span>
+          <div class="ai-model-meta">${m.size_mb >= 1000 ? (m.size_mb / 1024).toFixed(1) + ' GB' : m.size_mb + ' MB'} · 约需 ${m.ram_gb}G 内存</div>
+        </button>`;
+    }).join('');
+  }
+
+  if (actBtn) {
+    if (selModel && selModel.ready) {
+      actBtn.textContent = '✨ 立即用内置 AI 智能整理讲义 →';
+      actBtn.className = 'btn btn-carbon';
+    } else {
+      actBtn.textContent = `📥 一键配置 ${selModel ? selModel.label : '内置 AI'}（自动下载）`;
+      actBtn.className = 'btn btn-carbon';
+    }
   }
 }
 
@@ -620,10 +695,11 @@ function saveAiConfigDraft() {
 function switchAiMode(mode) {
   Store.aiMode = mode;
   document.querySelectorAll('.ai-mode-card').forEach(el => el.classList.toggle('active', el.dataset.mode === mode));
-  qs('aiModePaneWeb').style.display = mode === 'web' ? 'block' : 'none';
-  qs('aiModePaneOffline').style.display = mode === 'offline' ? 'block' : 'none';
-  qs('aiModePaneCli').style.display = mode === 'cli' ? 'block' : 'none';
-  qs('aiModePaneApi').style.display = mode === 'api' ? 'block' : 'none';
+  if (qs('aiModePaneBuiltin')) qs('aiModePaneBuiltin').style.display = mode === 'builtin' ? 'block' : 'none';
+  if (qs('aiModePaneWeb')) qs('aiModePaneWeb').style.display = mode === 'web' ? 'block' : 'none';
+  if (qs('aiModePaneOffline')) qs('aiModePaneOffline').style.display = mode === 'offline' ? 'block' : 'none';
+  if (qs('aiModePaneCli')) qs('aiModePaneCli').style.display = mode === 'cli' ? 'block' : 'none';
+  if (qs('aiModePaneApi')) qs('aiModePaneApi').style.display = mode === 'api' ? 'block' : 'none';
 }
 
 function renderCliAgentPills() {
@@ -677,11 +753,14 @@ function startAiFusion(mode) {
   if (qs('aiRunBtn')) qs('aiRunBtn').disabled = true;
   if (qs('aiOfflineBtn')) qs('aiOfflineBtn').disabled = true;
   if (qs('aiCliRunBtn')) qs('aiCliRunBtn').disabled = true;
+  if (qs('builtinActionBtn')) qs('builtinActionBtn').disabled = true;
   qs('aiProgTrack').classList.add('show');
   qs('aiProgFill').style.width = '8%';
-  qs('aiProgMsg').textContent = mode === 'offline' ? '正在执行离线章节/笔记关键词归类…' : '正在提交 AI 智能考点分类任务…';
+  qs('aiProgMsg').textContent = mode === 'offline' ? '正在执行离线章节/笔记关键词归类…' : (mode === 'builtin' ? '正在唤醒内置 AI 引擎并融合考点精讲…' : '正在提交 AI 智能考点分类任务…');
   Store.bridge.runAiFusion(JSON.stringify({
     mode,
+    scenario: Store.aiScenario || 'standard',
+    modelKey: Store.selectedBuiltinModel || '',
     title: qs('aiWorkspaceTitle').value.trim() || '考点智能融合',
     profile: collectAiProfile(),
   }));
@@ -769,16 +848,34 @@ function renderTopicInspector() {
   const qsHtml = (tp.question_ids || []).map((qid, i) => {
     const q = qById[qid];
     if (!q) return '';
+    const exp = Store.aiExplanations[qid];
+    const expHtml = exp ? `
+      <div class="ai-explain-box">
+        ${exp.loading ? '<div class="mono" style="color:var(--ink-2);">✨ AI 助教正在结合考点笔记整理大白话精讲…</div>' : `
+          <div style="font-size:11px;font-weight:700;color:var(--btn-bg);margin-bottom:4px;">✨ AI 助教精讲</div>
+          <div class="ai-explain-body">${escapeHtml(exp.text || '')}</div>
+          <div class="ai-followup-row">
+            <input class="input" data-followup-qid="${escapeHtml(qid)}" placeholder="还有哪里没听懂？直接追问，例如：再用生活例子解释一下…" style="height:30px;font-size:12px;">
+            <button type="button" class="btn btn-carbon" style="height:30px;padding:0 12px;font-size:11.5px;" data-action="followup-question" data-qid="${escapeHtml(qid)}">追问</button>
+          </div>
+        `}
+      </div>` : '';
     return `
-      <div class="ai-q-row">
-        <div style="min-width:0;flex:1;">
-          <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px;">#${i + 1} · ${escapeHtml(q.question_type)} · ${escapeHtml(q.id)}</div>
-          <div style="font-size:12.5px;">${escapeHtml(q.stem_preview)}</div>
-          ${q.answer_preview ? `<div style="font-size:11.5px;color:var(--jade);margin-top:3px;">答：${escapeHtml(q.answer_preview)}</div>` : ''}
+      <div class="ai-q-row" style="flex-direction:column;align-items:stretch;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px;">#${i + 1} · ${escapeHtml(q.question_type)} · ${escapeHtml(q.id)}</div>
+            <div style="font-size:12.5px;">${escapeHtml(q.stem_preview)}</div>
+            ${q.answer_preview ? `<div style="font-size:11.5px;color:var(--jade);margin-top:3px;">答：${escapeHtml(q.answer_preview)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+            <button type="button" class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11px;" data-action="explain-question" data-qid="${escapeHtml(qid)}">✨ AI 讲透</button>
+            <select class="select" data-move-qid="${escapeHtml(qid)}" style="width:120px;height:28px;font-size:11px;padding:0 6px;" title="移动到其他考点">
+              ${topicOpts}
+            </select>
+          </div>
         </div>
-        <select class="select" data-move-qid="${escapeHtml(qid)}" style="width:130px;height:28px;font-size:11px;padding:0 6px;flex-shrink:0;" title="移动到其他考点">
-          ${topicOpts}
-        </select>
+        ${expHtml}
       </div>
     `;
   }).join('') || '<div style="font-size:12px;color:var(--ink-3);padding:8px 0;">该考点下暂无题目，可从其他考点调入。</div>';
@@ -800,10 +897,13 @@ function renderTopicInspector() {
           <option value="基础了解" ${tp.importance === '基础了解' ? 'selected' : ''}>基础了解</option>
         </select>
       </div>
-      <button type="button" class="btn btn-outline" style="height:30px;padding:0 10px;font-size:11.5px;" data-action="toggle-topic-edit">${Store.aiEditMode ? '完成编辑 ✓' : '✎ 编辑精要/公式'}</button>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="btn btn-outline" id="genVariantsBtn" style="height:30px;padding:0 10px;font-size:11.5px;" data-action="gen-topic-variants" data-tid="${escapeHtml(tp.id)}">🎲 AI 出 2 道变式题</button>
+        <button type="button" class="btn btn-outline" style="height:30px;padding:0 10px;font-size:11.5px;" data-action="toggle-topic-edit">${Store.aiEditMode ? '完成编辑 ✓' : '✎ 编辑精要/公式'}</button>
+      </div>
     </div>
     ${summaryBlock}
-    <label class="sec-label" style="margin-top:10px;">紧接配套真题（${(tp.question_ids || []).length} 题 · 支持右上角下拉调换考点）</label>
+    <label class="sec-label" style="margin-top:10px;">紧接配套真题（${(tp.question_ids || []).length} 题 · 点「✨ AI 讲透」可大白话讲解与追问）</label>
     <div>${qsHtml}</div>
   `;
 }
@@ -1116,6 +1216,81 @@ function bindGlobalUIEvents() {
           Store.bridge.probeOllamaModels(b);
         }
         break;
+      case 'select-builtin-model':
+        Store.selectedBuiltinModel = actEl.dataset.modelKey || '';
+        renderBuiltinAiUI();
+        break;
+      case 'run-builtin-or-download': {
+        const st = Store.builtinAi || {};
+        const selKey = Store.selectedBuiltinModel || st.defaultModelKey || 'qwen25_vl_3b';
+        const m = (st.models || []).find(x => x.key === selKey);
+        if (!m || !m.ready) {
+          if (qs('builtinDlWrap')) qs('builtinDlWrap').style.display = 'block';
+          if (qs('builtinDlFill')) qs('builtinDlFill').style.width = '2%';
+          if (qs('builtinDlMsg')) qs('builtinDlMsg').textContent = '正在准备下载通道…';
+          if (qs('builtinActionBtn')) qs('builtinActionBtn').disabled = true;
+          Store.bridge && Store.bridge.downloadBuiltinAi && Store.bridge.downloadBuiltinAi(selKey);
+        } else {
+          startAiFusion('builtin');
+        }
+        break;
+      }
+      case 'cancel-builtin-dl':
+        Store.bridge && Store.bridge.cancelBuiltinAiDownload && Store.bridge.cancelBuiltinAiDownload();
+        break;
+      case 'stop-builtin-ai':
+        Store.bridge && Store.bridge.stopBuiltinAi && Store.bridge.stopBuiltinAi(() => showToast('已释放内置 AI 占用的内存与显存'));
+        break;
+      case 'import-custom-gguf':
+        Store.bridge && Store.bridge.importCustomGgufModel && Store.bridge.importCustomGgufModel();
+        break;
+      case 'explain-question': {
+        const qid = actEl.dataset.qid || '';
+        if (!qid || !Store.bridge || !Store.bridge.explainAiQuestion) break;
+        Store.aiExplanations[qid] = { loading: true, text: '', history: [] };
+        renderTopicInspector();
+        Store.bridge.explainAiQuestion(JSON.stringify({
+          qid,
+          useBuiltin: Store.aiMode === 'builtin' || !collectAiProfile().api_key,
+          modelKey: Store.selectedBuiltinModel || '',
+          profile: collectAiProfile(),
+        }));
+        break;
+      }
+      case 'followup-question': {
+        const qid = actEl.dataset.qid || '';
+        const inp = document.querySelector(`[data-followup-qid="${qid}"]`);
+        const followUp = inp ? inp.value.trim() : '';
+        if (!followUp) return showToast('请先输入你想追问的问题');
+        const prev = Store.aiExplanations[qid] || { text: '', history: [] };
+        const hist = [...(prev.history || [])];
+        if (prev.text) hist.push({ role: 'assistant', content: prev.text });
+        Store.aiExplanations[qid] = { loading: true, text: prev.text, history: [...hist, { role: 'user', content: followUp }] };
+        renderTopicInspector();
+        Store.bridge && Store.bridge.explainAiQuestion && Store.bridge.explainAiQuestion(JSON.stringify({
+          qid,
+          followUp,
+          history: hist,
+          useBuiltin: Store.aiMode === 'builtin' || !collectAiProfile().api_key,
+          modelKey: Store.selectedBuiltinModel || '',
+          profile: collectAiProfile(),
+        }));
+        break;
+      }
+      case 'gen-topic-variants': {
+        const tid = actEl.dataset.tid || '';
+        if (!tid || !Store.bridge || !Store.bridge.generateTopicVariants) break;
+        const gbtn = document.getElementById('genVariantsBtn');
+        if (gbtn) { gbtn.disabled = true; gbtn.textContent = '🎲 命题中…'; }
+        Store.bridge.generateTopicVariants(JSON.stringify({
+          topicId: tid,
+          count: 2,
+          useBuiltin: Store.aiMode === 'builtin' || !collectAiProfile().api_key,
+          modelKey: Store.selectedBuiltinModel || '',
+          profile: collectAiProfile(),
+        }));
+        break;
+      }
       case 'select-cli-agent': {
         const ag = Store.aiCliAgents[Number(actEl.dataset.idx)];
         if (!ag) break;
@@ -1485,6 +1660,7 @@ function initBridge() {
         if (qs('aiRunBtn')) qs('aiRunBtn').disabled = false;
         if (qs('aiOfflineBtn')) qs('aiOfflineBtn').disabled = false;
         if (qs('aiCliRunBtn')) qs('aiCliRunBtn').disabled = false;
+        if (qs('builtinActionBtn')) qs('builtinActionBtn').disabled = false;
         const res = JSON.parse(raw);
         if (!res.ok) {
           qs('aiProgMsg').textContent = `✗ ${res.error || '失败'}`;
@@ -1494,6 +1670,56 @@ function initBridge() {
         qs('aiProgFill').style.width = '100%';
         qs('aiProgMsg').textContent = res.message || '完成';
         showToast(res.message || '完成');
+      });
+    }
+    if (b.builtinAiProgress) {
+      b.builtinAiProgress.connect((pct, msg) => {
+        if (qs('builtinDlWrap')) qs('builtinDlWrap').style.display = 'block';
+        if (qs('builtinDlFill')) qs('builtinDlFill').style.width = `${pct}%`;
+        if (qs('builtinDlMsg')) qs('builtinDlMsg').textContent = msg;
+      });
+    }
+    if (b.builtinAiStatusChanged) {
+      b.builtinAiStatusChanged.connect(raw => {
+        const res = JSON.parse(raw);
+        if (qs('builtinActionBtn')) qs('builtinActionBtn').disabled = false;
+        if (res.status) applyBuiltinAiStatus(res.status);
+        else if (res.models) applyBuiltinAiStatus(res);
+        if (res.imported) {
+          Store.selectedBuiltinModel = res.imported.key;
+          renderBuiltinAiUI();
+          showToast(`已导入本地模型：${res.imported.label}`);
+        } else if (res.ok && res.model_key) {
+          if (qs('builtinDlWrap')) qs('builtinDlWrap').style.display = 'none';
+          showToast(`✓ ${res.label || '内置 AI'} 已准备就绪！`);
+        } else if (res.error) {
+          if (qs('builtinDlMsg')) qs('builtinDlMsg').textContent = res.error;
+          showToast(res.error);
+        }
+      });
+    }
+    if (b.aiExplainDone) {
+      b.aiExplainDone.connect(raw => {
+        const res = JSON.parse(raw);
+        const qid = res.qid;
+        if (!qid) return;
+        if (!res.ok) {
+          delete Store.aiExplanations[qid];
+          renderTopicInspector();
+          return showToast(res.error || '讲解失败');
+        }
+        const prev = Store.aiExplanations[qid] || { history: [] };
+        Store.aiExplanations[qid] = { loading: false, text: res.answer_md || '', history: prev.history || [] };
+        renderTopicInspector();
+      });
+    }
+    if (b.aiVariantsDone) {
+      b.aiVariantsDone.connect(raw => {
+        const gbtn = document.getElementById('genVariantsBtn');
+        if (gbtn) { gbtn.disabled = false; gbtn.textContent = '🎲 AI 出 2 道变式题'; }
+        const res = JSON.parse(raw);
+        if (!res.ok) return showToast(res.error || '生成变式题失败');
+        showToast(res.message || '已新增 AI 变式练手题');
       });
     }
     if (b.aiExportDone) {

@@ -89,14 +89,14 @@
         <button class="nav-item" data-view="plugins">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-            <span>AI 考点工坊</span>
+            <span>AI 智能复习</span>
           </span>
-          <span class="nav-pill pro">PRO</span>
+          <span class="nav-pill pro">AI</span>
         </button>
         <button class="nav-item" data-view="history">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <span>成品归档库</span>
+            <span>我的文件</span>
           </span>
           <span class="nav-pill" id="navTaskBadge" style="display:none">0</span>
         </button>
@@ -139,40 +139,40 @@
           <div class="dash-wrap">
             <div class="hero-banner">
               <div>
-                <h1>融智云考 · 印务工作台</h1>
-                <p>面向高校课程练习的一体化制版与考前知识点重构工具。支持多平台抓题、本地题库互转，以及免 API 直连千问 / WorkBuddy 融合课堂板书导出复习讲义。</p>
+                <h1>融智云考 · 智能学习与印务台</h1>
+                <p>从网课抓题到考前智能复习一步到位：支持多平台作业导出、内置离线 AI 直接讲透难点与出变式练手题，也可一键联动千问 / 豆包生成完整讲义。</p>
               </div>
               <div class="hero-stats">
                 <div class="stat-box">
                   <div class="stat-val" id="homeTaskCount">0</div>
-                  <div class="stat-lbl">已生成成稿</div>
+                  <div class="stat-lbl">已生成文件</div>
                 </div>
                 <div class="stat-box">
                   <div class="stat-val" id="homeOcrState">检测中</div>
-                  <div class="stat-lbl">离线 OCR 状态</div>
+                  <div class="stat-lbl">离线识图引擎</div>
                 </div>
                 <div class="stat-box">
                   <div class="stat-val" id="homeAiTopicStat">0 考点</div>
-                  <div class="stat-lbl">当前 AI 工坊</div>
+                  <div class="stat-lbl">AI 复习图谱</div>
                 </div>
               </div>
             </div>
 
             <div class="launch-grid">
               <button type="button" class="launch-card" data-view-jump="workspace" data-step-jump="0">
-                <span class="launch-tag">01 · EXAM PRESS</span>
-                <strong>抓取题库 & 精密排版</strong>
-                <span>连接融智云考、超星学习通、雨课堂或拖入 Excel/Word，导出 A4 PDF / Anki / Markdown。</span>
+                <span class="launch-tag">第一步 · 获取题库</span>
+                <strong>多平台抓题 & 排版打印</strong>
+                <span>连接融智云考、学习通、雨课堂、智慧树，导出排版精美、不跨页断题的 A4 PDF 或 Excel/Anki。</span>
               </button>
               <button type="button" class="launch-card" data-view-jump="plugins">
-                <span class="launch-tag">02 · AI KNOWLEDGE STUDIO</span>
-                <strong>AI 考点笔记本 + 接题工坊</strong>
-                <span>将题库、课堂 PPT/PDF 与板书拍照智能融为「知识点精讲 + 配套真题」，免 API 即可接入千问。</span>
+                <span class="launch-tag">第二步 · AI 智能复习</span>
+                <strong>内置 AI 考点重构 + 讲题老师</strong>
+                <span>不用配环境、不用 API Key：内置离线 AI 识板书、大白话讲透每道错题，还能针对薄弱考点出变式题。</span>
               </button>
               <button type="button" class="launch-card" data-view-jump="history">
-                <span class="launch-tag">03 · ARCHIVE LEDGER</span>
-                <strong>管理与检索历史成品库</strong>
-                <span>快速搜索、筛选并一键定位所有导出的 PDF、Word、交互刷题网页与专题压缩包。</span>
+                <span class="launch-tag">第三步 · 随时查阅</span>
+                <strong>管理我的导出讲义与题库</strong>
+                <span>按课程或格式一键查找 PDF、Word、交互刷题网页与专题压缩包，随时继续用 AI 整理。</span>
               </button>
             </div>
 
@@ -516,40 +516,72 @@
             <!-- Step 2 -->
             <div class="ai-card">
               <div class="ai-card-head">
-                <h3><span class="step-pill">2</span> 选择整理方式（免 API 也可一键接入千问 / WorkBuddy）</h3>
+                <h3><span class="step-pill">2</span> 选择 AI 引擎（内置离线 AI 或一键联动千问/豆包）</h3>
                 <span class="mono" style="font-size:11px;color:var(--jade);" id="aiConnStatus">READY</span>
               </div>
 
+              <div class="ai-scenario-row">
+                <span class="ai-scenario-lbl">想要 AI 怎么帮你整理（免打字直选）：</span>
+                <div class="ai-scenario-pills" id="aiScenarioPills">
+                  <button type="button" class="sc-pill active" data-scenario="standard">🎯 考点精讲 + 真题</button>
+                  <button type="button" class="sc-pill" data-scenario="sprint">🔥 考前急救冲刺</button>
+                  <button type="button" class="sc-pill" data-scenario="formula">🧮 公式计算通解</button>
+                  <button type="button" class="sc-pill" data-scenario="feynman">🧠 大白话讲透</button>
+                </div>
+              </div>
+
               <div class="ai-mode-grid">
-                <button type="button" class="ai-mode-card active" data-mode="web">
-                  <strong>🤝 免 API 千问 / WorkBuddy</strong>
-                  <span>打开持久化登录网页助手或 WorkBuddy 任务包，零 API Key</span>
+                <button type="button" class="ai-mode-card active" data-mode="builtin">
+                  <strong>✨ 内置 AI（免 Key）</strong>
+                  <span>软件自带本地模型，离线识板书、讲题、出变式题，闲置自动休眠零占内存</span>
+                </button>
+                <button type="button" class="ai-mode-card" data-mode="web">
+                  <strong>🤝 千问 / 豆包网页直达</strong>
+                  <span>一键复制或自动填满网页输入框，不占本地算力</span>
                 </button>
                 <button type="button" class="ai-mode-card" data-mode="offline">
-                  <strong>⚡ 本地免联网秒速归类</strong>
-                  <span>零等待按章节与笔记关键词聚合出题</span>
+                  <strong>⚡ 秒速本地归类</strong>
+                  <span>毫秒级章节 + 笔记语义聚类，零等待出讲义</span>
                 </button>
                 <button type="button" class="ai-mode-card" data-mode="cli">
-                  <strong>🖥️ 本机 CLI / Ollama 直连</strong>
-                  <span>直呼本机 WorkBuddy CLI 或 Ollama 开源视觉模型</span>
+                  <strong>🖥️ 本机 CLI / Ollama</strong>
+                  <span>联动已安装的本机大模型服务或智能体工具</span>
                 </button>
                 <button type="button" class="ai-mode-card" data-mode="api">
-                  <strong>🔑 云端千问 / 多模态 API</strong>
-                  <span>填 API Key 全自动批量识图与考点精排</span>
+                  <strong>🔑 云端多模态 API</strong>
+                  <span>填 API Key 极速批量识图精排</span>
                 </button>
               </div>
 
-              <div class="ai-mode-pane" id="aiModePaneWeb">
-                <div class="ai-scenario-row">
-                  <span class="ai-scenario-lbl">整理话术风格（不用自己打字）：</span>
-                  <div class="ai-scenario-pills" id="aiScenarioPills">
-                    <button type="button" class="sc-pill active" data-scenario="standard">🎯 考点精讲 + 真题</button>
-                    <button type="button" class="sc-pill" data-scenario="sprint">🔥 考前急救冲刺</button>
-                    <button type="button" class="sc-pill" data-scenario="formula">🧮 公式计算通解</button>
-                    <button type="button" class="sc-pill" data-scenario="feynman">🧠 大白话讲透</button>
+              <div class="ai-mode-pane" id="aiModePaneBuiltin">
+                <div class="builtin-hero">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="builtin-status-pill" id="builtinStatusPill">检测本地 AI 状态…</span>
+                    <span class="mono" id="builtinHwBadge" style="font-size:11px;color:var(--ink-2);"></span>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-outline" style="height:28px;padding:0 10px;font-size:11.5px;" data-action="import-custom-gguf">+ 导入已有 .gguf</button>
+                    <button type="button" class="btn btn-outline" id="stopBuiltinBtn" style="display:none;height:28px;padding:0 10px;font-size:11.5px;color:var(--vermilion);" data-action="stop-builtin-ai">释放内存休眠</button>
                   </div>
                 </div>
 
+                <div class="ai-model-grid" id="aiModelCards"></div>
+
+                <div id="builtinDlWrap" style="display:none;margin-bottom:10px;">
+                  <div class="progress-track show"><div class="progress-fill" id="builtinDlFill"></div></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:5px;">
+                    <span class="mono" id="builtinDlMsg" style="font-size:11.5px;color:var(--ink-2);">准备下载…</span>
+                    <button type="button" class="btn btn-outline" style="height:26px;padding:0 9px;font-size:11px;" data-action="cancel-builtin-dl">暂停取消</button>
+                  </div>
+                </div>
+
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <span style="font-size:12px;color:var(--ink-2);">按需唤醒加速，超过 5 分钟未操作自动退出释放全部内存；生成后还可在下方点「AI 讲透」或「出变式题」。</span>
+                  <button type="button" class="btn btn-carbon" id="builtinActionBtn" data-action="run-builtin-or-download" style="min-width:210px;height:38px;">✨ 一键开启内置 AI →</button>
+                </div>
+              </div>
+
+              <div class="ai-mode-pane" id="aiModePaneWeb" style="display:none;">
                 <div class="ai-launch-strip">
                   <div class="ai-launch-head">
                     <strong>⚡ 方式 1：一键复制全套整理话术并打开电脑浏览器（用你已登录的千问 / 豆包，进去按 Ctrl+V → 回车即可）</strong>
