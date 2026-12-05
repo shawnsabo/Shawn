@@ -1,0 +1,28 @@
+{
+  "easyGoVersion": "1.0",
+  "client": "com.cctr.export",
+  "logicEntities": [
+    {
+      "head": {
+        "function": "magicwindow",
+        "required": "true"
+      },
+      "body": {
+        "mode": "1",
+        "activityPairs": [
+          {
+            "from": "com.cctr.export.MainActivity",
+            "to": "*"
+          }
+        ],
+        "defaultDualActivities": {
+          "mainPages": "com.cctr.export.MainActivity",
+          "relatedPage": "com.cctr.export.MainActivity"
+        },
+        "UX": {
+          "supportDraggingToFullScreen": "true"
+        }
+      }
+    }
+  ]
+}

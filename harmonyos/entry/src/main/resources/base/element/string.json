@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "知卷 · AI 备考工坊 全平台题库抓取与 AI 考点讲义模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "知卷 · AI 备考工坊 主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "知卷 · AI 备考"
+    }
+  ]
+}

@@ -20,6 +20,8 @@ import android.webkit.WebViewClient
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -840,5 +842,68 @@ class PdfAndZipExporter(private val context: Context) {
         val dir = File(context.filesDir, "exports")
         if (!dir.exists()) return emptyList()
         return dir.listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    fun extractPdfText(pdfBytes: ByteArray): String {
+        return runCatching {
+            PDFBoxResourceLoader.init(context.applicationContext)
+            PDDocument.load(ByteArrayInputStream(pdfBytes)).use { doc ->
+                PDFTextStripper().getText(doc).orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
+    suspend fun exportCustomHtmlToPdf(
+        html: String,
+        baseName: String,
+        questionCount: Int,
+        onProgress: (String, Float?) -> Unit
+    ): ExportedFileEntry = withContext(Dispatchers.Default) {
+        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date())
+        val fileName = "${Integrity.safeArchiveSegment(baseName)}_考点融合讲义_$ts.pdf"
+        val dir = withContext(Dispatchers.IO) { File(context.filesDir, "exports").apply { mkdirs() } }
+        val localFile = File(dir, fileName)
+        val tempDir = File(context.cacheDir, "ai_pdf_${System.nanoTime()}").apply { mkdirs() }
+
+        onProgress("正在启动 A4 排版引擎渲染融合讲义…", 0.35f)
+        val session = createWebViewSession()
+        try {
+            val chunkFiles = renderHtmlListPipelined(session, listOf(html), tempDir, "fused") { done, total ->
+                onProgress("正在分页渲染讲义 ($done/$total)…", 0.72f)
+            }
+            onProgress("正在合成 A4 融合 PDF…", 0.90f)
+            mergeChunkFilesToTarget(chunkFiles, localFile)
+        } finally {
+            session.close()
+            withContext(Dispatchers.IO) { tempDir.deleteRecursively() }
+        }
+        withContext(Dispatchers.IO) {
+            mirrorToDownloads(fileName, "application/pdf", localFile)
+        }
+        ExportedFileEntry(
+            name = fileName,
+            path = localFile.absolutePath,
+            sizeBytes = localFile.length(),
+            createdAt = ts,
+            questionCount = questionCount,
+            format = ExportFormat.MERGED_PDF
+        )
+    }
+
+    suspend fun saveRawExportBytes(
+        bytes: ByteArray,
+        baseName: String,
+        suffixLabel: String,
+        ext: String,
+        mimeType: String,
+        questionCount: Int
+    ): File = withContext(Dispatchers.IO) {
+        val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date())
+        val fileName = "${Integrity.safeArchiveSegment(baseName)}_${suffixLabel}_$ts.$ext"
+        val dir = File(context.filesDir, "exports").apply { mkdirs() }
+        val localFile = File(dir, fileName)
+        localFile.writeBytes(bytes)
+        mirrorToDownloads(fileName, mimeType, localFile)
+        localFile
     }
 }
