@@ -12,8 +12,8 @@ namespace CCTRCloudSetup
 {
     internal static class SetupProgram
     {
-        private const string AppDisplayName = "融智云考 · 印务台";
-        private const string AppVersion = "4.2.0";
+        private const string AppDisplayName = "知卷 · AI 备考工坊";
+        private const string AppVersion = "5.5.0";
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
 
         [STAThread]
@@ -71,6 +71,76 @@ namespace CCTRCloudSetup
                 Application.Run(form);
             }
             return 0;
+        }
+
+        internal static void ExtractTarXzPayload(string resourceName, string installDir, Action<int> onProgress, Action<string> log)
+        {
+            Assembly asm = Assembly.GetExecutingAssembly();
+            string tmpArchive = Path.Combine(installDir, "_payload.tar.xz");
+            string internalDir = Path.Combine(installDir, "_internal");
+            if (Directory.Exists(internalDir))
+            {
+                try { Directory.Delete(internalDir, true); } catch { }
+            }
+
+            using (Stream raw = asm.GetManifestResourceStream(resourceName))
+            {
+                if (raw == null)
+                {
+                    throw new InvalidOperationException("安装包内缺少资源：" + resourceName);
+                }
+                Directory.CreateDirectory(installDir);
+                using (var fs = new FileStream(tmpArchive, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024))
+                {
+                    byte[] buffer = new byte[1024 * 1024];
+                    long total = raw.CanSeek ? Math.Max(1L, raw.Length) : 1L;
+                    long copied = 0;
+                    int read;
+                    while ((read = raw.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        fs.Write(buffer, 0, read);
+                        copied += read;
+                        int pct = 5 + (int)Math.Min(38, (copied * 38L) / total);
+                        onProgress(pct);
+                    }
+                }
+            }
+
+            log("正在高速准备独立桌面程序（内置运行环境，免配 Python/VC++，稍候即刻就绪）...");
+            onProgress(48);
+            string tarExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
+            if (!File.Exists(tarExe))
+            {
+                tarExe = "tar.exe";
+            }
+            try
+            {
+                var psi = new ProcessStartInfo(tarExe, "-xf \"" + tmpArchive + "\" -C \"" + installDir + "\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    WorkingDirectory = installDir,
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null || !proc.WaitForExit(180000))
+                    {
+                        throw new TimeoutException("解压运行环境超时");
+                    }
+                    if (proc.ExitCode != 0)
+                    {
+                        string err = proc.StandardError.ReadToEnd();
+                        throw new InvalidOperationException("tar.exe 解压失败 (" + proc.ExitCode + "): " + err);
+                    }
+                }
+                onProgress(78);
+            }
+            finally
+            {
+                try { if (File.Exists(tmpArchive)) File.Delete(tmpArchive); } catch { }
+            }
         }
 
         internal static void ExtractGzipResource(string resourceName, string targetPath, Action<int> progressPct)
@@ -249,16 +319,32 @@ namespace CCTRCloudSetup
         )
         {
             log("正在准备安装目录：" + installDir);
-            foreach (var proc in Process.GetProcessesByName("CCTRCloudExportDesktop"))
+            string normPrefix = installDir.TrimEnd('\\', '/') + "\\";
+            string aiRuntimePrefix = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".cctr_export",
+                "ai_runtime"
+            ) + "\\";
+            foreach (string procName in new[] { "CCTRCloudExportDesktop", "QtWebEngineProcess", "llama-server" })
             {
-                try
+                foreach (var proc in Process.GetProcessesByName(procName))
                 {
-                    proc.Kill();
-                    proc.WaitForExit(3000);
-                    log("已关闭旧版本正在运行的进程");
-                }
-                catch
-                {
+                    try
+                    {
+                        string modPath = proc.MainModule != null ? proc.MainModule.FileName : "";
+                        bool inInstall = !string.IsNullOrEmpty(modPath) && modPath.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase);
+                        bool inAiRuntime = !string.IsNullOrEmpty(modPath) && modPath.StartsWith(aiRuntimePrefix, StringComparison.OrdinalIgnoreCase);
+                        if (!inInstall && !inAiRuntime)
+                        {
+                            continue;
+                        }
+                        proc.Kill();
+                        proc.WaitForExit(3000);
+                        log("已关闭后台正在运行的关联进程：" + procName);
+                    }
+                    catch
+                    {
+                    }
                 }
             }
 
@@ -267,8 +353,8 @@ namespace CCTRCloudSetup
             string uninstallExe = Path.Combine(installDir, "Uninstall.exe");
 
             onProgress(5);
-            log("正在释放主程序与内置全套运行环境 (Python / PySide6 / VC++ / OCR / SOCKS5)...");
-            ExtractGzipResource("app.gz", desktopExe, p => onProgress(5 + (int)(p * 0.72)));
+            log("正在释放主程序与 LZMA 精简独立运行环境 (Python / PySide6 / VC++ / OCR / SOCKS5)...");
+            ExtractTarXzPayload("app.tar.xz", installDir, onProgress, log);
 
             onProgress(80);
             log("正在写入独立卸载程序 Uninstall.exe...");
@@ -298,12 +384,24 @@ namespace CCTRCloudSetup
             }
 
             onProgress(90);
-            long sizeKb = new FileInfo(desktopExe).Length / 1024L + 128L;
+            long totalBytes = 0;
+            try
+            {
+                foreach (string f in Directory.EnumerateFiles(installDir, "*", SearchOption.AllDirectories))
+                {
+                    totalBytes += new FileInfo(f).Length;
+                }
+            }
+            catch
+            {
+                totalBytes = File.Exists(desktopExe) ? new FileInfo(desktopExe).Length : 0;
+            }
+            long sizeKb = totalBytes / 1024L + 128L;
             using (RegistryKey key = Registry.CurrentUser.CreateSubKey(UninstallRegPath))
             {
                 key.SetValue("DisplayName", AppDisplayName);
                 key.SetValue("DisplayVersion", AppVersion);
-                key.SetValue("Publisher", "CCTRCloud Export");
+                key.SetValue("Publisher", "ZhiJuan Studio");
                 key.SetValue("InstallLocation", installDir);
                 key.SetValue("DisplayIcon", desktopExe);
                 key.SetValue("UninstallString", "\"" + uninstallExe + "\" --uninstall");
@@ -341,7 +439,8 @@ namespace CCTRCloudSetup
 
             public SetupForm(string defaultDir)
             {
-                Text = "融智云考 · 印务台 v" + AppVersion + " 安装程序";
+                Text = "知卷 · AI 备考工坊 v" + AppVersion + " 安装程序";
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
                 Size = new Size(600, 490);
                 StartPosition = FormStartPosition.CenterScreen;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -353,11 +452,11 @@ namespace CCTRCloudSetup
                 {
                     Location = new Point(0, 0),
                     Size = new Size(600, 76),
-                    BackColor = Color.FromArgb(20, 20, 19),
+                    BackColor = Color.FromArgb(14, 38, 32),
                 };
                 var lblTitle = new Label
                 {
-                    Text = "融智云考 · 印务台 安装向导",
+                    Text = "知卷 · AI 备考工坊 安装向导",
                     Font = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold),
                     ForeColor = Color.FromArgb(250, 249, 246),
                     Location = new Point(22, 13),

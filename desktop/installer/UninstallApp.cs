@@ -11,7 +11,7 @@ namespace CCTRCloudSetup
     internal static class UninstallProgram
     {
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
-        private const string AppDisplayName = "融智云考 · 印务台";
+        private const string AppDisplayName = "知卷 · AI 备考工坊";
 
         [STAThread]
         private static int Main(string[] args)
@@ -49,17 +49,33 @@ namespace CCTRCloudSetup
             return 0;
         }
 
-        internal static void KillRunningApp()
+        internal static void KillRunningApp(string installDir)
         {
-            foreach (var proc in Process.GetProcessesByName("CCTRCloudExportDesktop"))
+            string normPrefix = installDir.TrimEnd('\\', '/') + "\\";
+            string aiRuntimePrefix = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".cctr_export",
+                "ai_runtime"
+            ) + "\\";
+            foreach (string procName in new[] { "CCTRCloudExportDesktop", "QtWebEngineProcess", "llama-server" })
             {
-                try
+                foreach (var proc in Process.GetProcessesByName(procName))
                 {
-                    proc.Kill();
-                    proc.WaitForExit(3000);
-                }
-                catch
-                {
+                    try
+                    {
+                        string modPath = proc.MainModule != null ? proc.MainModule.FileName : "";
+                        bool inInstall = !string.IsNullOrEmpty(modPath) && modPath.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase);
+                        bool inAiRuntime = !string.IsNullOrEmpty(modPath) && modPath.StartsWith(aiRuntimePrefix, StringComparison.OrdinalIgnoreCase);
+                        if (!inInstall && !inAiRuntime)
+                        {
+                            continue;
+                        }
+                        proc.Kill();
+                        proc.WaitForExit(3000);
+                    }
+                    catch
+                    {
+                    }
                 }
             }
         }
@@ -67,7 +83,7 @@ namespace CCTRCloudSetup
         internal static void PerformUninstall(string installDir, bool purgeUserData, Action<string> log)
         {
             log("正在关闭运行中的桌面端进程...");
-            KillRunningApp();
+            KillRunningApp(installDir);
 
             string desktopShortcut = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
@@ -93,6 +109,7 @@ namespace CCTRCloudSetup
 
             string desktopExe = Path.Combine(installDir, "CCTRCloudExportDesktop.exe");
             TryDeleteFile(desktopExe, log);
+            TryDeleteDir(Path.Combine(installDir, "_internal"), log);
 
             if (purgeUserData)
             {
@@ -175,7 +192,8 @@ namespace CCTRCloudSetup
             public UninstallForm(string installDir)
             {
                 _installDir = installDir;
-                Text = "卸载 - 融智云考 · 印务台";
+                Text = "卸载 - 知卷 · AI 备考工坊";
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
                 Size = new Size(520, 350);
                 StartPosition = FormStartPosition.CenterScreen;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -185,7 +203,7 @@ namespace CCTRCloudSetup
 
                 var lblTitle = new Label
                 {
-                    Text = "确认卸载「融智云考 · 印务台」",
+                    Text = "确认卸载「知卷 · AI 备考工坊」",
                     Font = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold),
                     ForeColor = Color.FromArgb(20, 20, 19),
                     Location = new Point(22, 18),

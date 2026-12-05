@@ -28,6 +28,7 @@ from .integrity import (
 )
 from .kernels import detect_kernel, get_preferred_kernel, resolve_render_backend
 from .models import Option, Question
+from .process_guard import bind_background_process, terminate_process_tree
 
 _ALLOWED_REMOTE_HOSTS = (
     r"cctrcloud\.net|cctrcloud\.com|aliyuncs\.com|alicdn\.com|tbcdn\.cn|"
@@ -211,32 +212,38 @@ class _CdpSession:
             "--window-size=658,1122",
             "about:blank",
         ]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        ws_url = None
-        deadline = time.time() + 25.0
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                raise RuntimeError("无头浏览器进程意外退出")
-            try:
-                targets = httpx.get(f"http://127.0.0.1:{port}/json", timeout=2.0, trust_env=False).json()
-                for t in targets:
-                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                        ws_url = t["webSocketDebuggerUrl"]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        bind_background_process(self.proc)
+        try:
+            ws_url = None
+            deadline = time.time() + 25.0
+            while time.time() < deadline:
+                if self.proc.poll() is not None:
+                    raise RuntimeError("无头浏览器进程意外退出")
+                try:
+                    targets = httpx.get(f"http://127.0.0.1:{port}/json", timeout=2.0, trust_env=False).json()
+                    for t in targets:
+                        if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+                            ws_url = t["webSocketDebuggerUrl"]
+                            break
+                    if ws_url:
                         break
-                if ws_url:
-                    break
-            except Exception:
-                pass
-            time.sleep(0.15)
-        if not ws_url:
-            raise RuntimeError("无头浏览器 CDP 端点未就绪")
+                except Exception:
+                    pass
+                time.sleep(0.15)
+            if not ws_url:
+                raise RuntimeError("无头浏览器 CDP 端点未就绪")
 
-        self.ws = websocket.create_connection(ws_url, timeout=60)
-        self.call("Page.enable")
-        self.call("Runtime.enable")
-        self.call("Emulation.setEmulatedMedia", {"media": "print"})
-        self.call("Emulation.setDeviceMetricsOverride", {"width": 658, "height": 1122, "deviceScaleFactor": 1, "mobile": False})
-        return self
+            self.ws = websocket.create_connection(ws_url, timeout=60)
+            self.call("Page.enable")
+            self.call("Runtime.enable")
+            self.call("Emulation.setEmulatedMedia", {"media": "print"})
+            self.call("Emulation.setDeviceMetricsOverride", {"width": 658, "height": 1122, "deviceScaleFactor": 1, "mobile": False})
+            return self
+        except Exception:
+            self.__exit__(None, None, None)
+            raise
 
     def call(self, method: str, params: dict | None = None) -> dict:
         self.seq += 1
@@ -294,17 +301,13 @@ class _CdpSession:
                 self.ws.close()
             except Exception:
                 pass
+            self.ws = None
         if self.proc is not None:
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=3)
-            except Exception:
-                try:
-                    self.proc.kill()
-                except Exception:
-                    pass
+            terminate_process_tree(self.proc, timeout=3.0)
+            self.proc = None
         if self.user_data is not None:
             shutil.rmtree(self.user_data, ignore_errors=True)
+            self.user_data = None
 
 
 # ── Qt WebEngine 主线程桥接器（零外部浏览器依赖） ──────────────────────
@@ -618,6 +621,7 @@ def export_questions_to_images(
 
     port = _pick_free_port()
     user_data = Path(tempfile.mkdtemp(prefix="cctr_img_profile_"))
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     proc = subprocess.Popen(
         [
             exe, "--headless=new", "--disable-gpu", "--no-first-run",
@@ -625,7 +629,9 @@ def export_questions_to_images(
             f"--user-data-dir={user_data}", "about:blank",
         ],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=flags,
     )
+    bind_background_process(proc)
     ws = None
     try:
         ws_url = None
@@ -687,14 +693,7 @@ def export_questions_to_images(
                 ws.close()
             except Exception:
                 pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=3)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        terminate_process_tree(proc, timeout=3.0)
         shutil.rmtree(user_data, ignore_errors=True)
     return out
 

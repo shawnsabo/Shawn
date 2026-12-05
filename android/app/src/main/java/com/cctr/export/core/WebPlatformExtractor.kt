@@ -13,12 +13,15 @@ data class PlatformPreset(
 )
 
 /**
- * 超星学习通 / 雨课堂 内置浏览器抓包、TrueType cmap 解析与端侧加密字体解密还原。
+ * 全平台（超星学习通 / 雨课堂 / 智慧树 / 中国大学MOOC）同步 DOM+ShadowDOM+API 题库提取器
+ * 与 TrueType cmap 端侧加密字体解密还原（100% 同步 JS，杜绝 Android WebView Promise "{}" 空回传）。
  */
 object WebPlatformExtractor {
     val PLATFORM_PRESETS = listOf(
         PlatformPreset("chaoxing", "超星学习通", "https://i.chaoxing.com"),
         PlatformPreset("yuketang", "雨课堂", "https://www.yuketang.cn/web"),
+        PlatformPreset("zhihuishu", "智慧树", "https://www.zhihuishu.com/"),
+        PlatformPreset("icourse163", "中国大学MOOC", "https://www.icourse163.org/"),
         PlatformPreset("yuketang_cj", "长江雨课堂", "https://changjiang.yuketang.cn/web"),
         PlatformPreset("yuketang_ht", "荷塘雨课堂", "https://hetang.yuketang.cn/web"),
         PlatformPreset("yuketang_hh", "黄河雨课堂", "https://huanghe.yuketang.cn/web")
@@ -38,9 +41,9 @@ object WebPlatformExtractor {
             try {
               if (!data || typeof data !== 'object') return;
               const u = String(url || '');
-              if (!/get_exercise_list|problem|exam|homework|quiz|work|paper|question/i.test(u)) return;
+              if (!/get_exercise_list|problem|exam|homework|quiz|work|paper|question|presentation|dwr/i.test(u)) return;
               window.__cctrApiPayloads.push({ url: u, ts: Date.now(), data: data });
-              if (window.__cctrApiPayloads.length > 25) window.__cctrApiPayloads.shift();
+              if (window.__cctrApiPayloads.length > 30) window.__cctrApiPayloads.shift();
             } catch (e) {}
           }
           const origFetch = window.fetch;
@@ -49,7 +52,7 @@ object WebPlatformExtractor {
               const resp = await origFetch.apply(this, args);
               try {
                 const u = (args[0] && args[0].url) ? args[0].url : String(args[0] || '');
-                if (/get_exercise_list|problem|exam|homework|quiz|work|paper/i.test(u)) {
+                if (/get_exercise_list|problem|exam|homework|quiz|work|paper|presentation/i.test(u)) {
                   resp.clone().json().then(d => pushPayload(u, d)).catch(() => {});
                 }
               } catch (e) {}
@@ -65,7 +68,7 @@ object WebPlatformExtractor {
           XMLHttpRequest.prototype.send = function() {
             this.addEventListener('load', function() {
               try {
-                if (this.__cctrUrl && /get_exercise_list|problem|exam|homework|quiz|work|paper/i.test(this.__cctrUrl)) {
+                if (this.__cctrUrl && /get_exercise_list|problem|exam|homework|quiz|work|paper|presentation/i.test(this.__cctrUrl)) {
                   const text = this.responseType === '' || this.responseType === 'text' ? this.responseText : '';
                   if (text && text.trim().startsWith('{')) pushPayload(this.__cctrUrl, JSON.parse(text));
                 }
@@ -76,8 +79,8 @@ object WebPlatformExtractor {
         })();
     """
 
-    const val EXTRACT_QUESTIONS_JS = """
-        (async function() {
+    const val DETECT_PAGE_STATUS_JS = """
+        (function() {
           function collectWins(win, depth, out) {
             if (!win || depth > 4) return;
             out.push(win);
@@ -87,6 +90,68 @@ object WebPlatformExtractor {
                 try { void frames[i].document.title; collectWins(frames[i], depth + 1, out); } catch (e) {}
               }
             } catch (e) {}
+          }
+          function queryDeep(root, sel) {
+            const out = [];
+            try {
+              root.querySelectorAll(sel).forEach(el => out.push(el));
+              const walker = (root.ownerDocument || root).createTreeWalker(root, 1);
+              let n = walker.currentNode;
+              while (n) {
+                if (n.shadowRoot) queryDeep(n.shadowRoot, sel).forEach(el => out.push(el));
+                n = walker.nextNode();
+              }
+            } catch (e) {}
+            return out;
+          }
+          const wins = [];
+          collectWins(window, 0, wins);
+          let count = 0;
+          for (const w of wins) {
+            try {
+              for (const p of (w.__cctrApiPayloads || [])) {
+                const dt = (p.data && p.data.data) ? p.data.data : p.data;
+                if (dt && Array.isArray(dt.problems)) count = Math.max(count, dt.problems.length);
+                if (dt && Array.isArray(dt.slides)) {
+                  const sp = dt.slides.filter(s => s && s.problem).length;
+                  count = Math.max(count, sp);
+                }
+              }
+              const nodes = queryDeep(w.document, '.TiMu, .questionLi, .singleQuestion, .subject-item, .problem-item, .question-item, .exam-item, .u-questionItem, .subject_describe');
+              count = Math.max(count, nodes.length);
+            } catch (e) {}
+          }
+          return JSON.stringify({ count: count, title: (document.title || '').trim() });
+        })();
+    """
+
+    const val EXTRACT_QUESTIONS_JS = """
+        (function() {
+          function collectWins(win, depth, out) {
+            if (!win || depth > 4) return;
+            out.push(win);
+            try {
+              const frames = win.frames || [];
+              for (let i = 0; i < frames.length; i++) {
+                try { void frames[i].document.title; collectWins(frames[i], depth + 1, out); } catch (e) {}
+              }
+            } catch (e) {}
+          }
+          function queryAllDeep(root, selector) {
+            const found = [];
+            try {
+              root.querySelectorAll(selector).forEach(el => found.push(el));
+              const doc = root.ownerDocument || root;
+              const walker = doc.createTreeWalker(root, 1);
+              let cur = walker.currentNode;
+              while (cur) {
+                if (cur.shadowRoot) {
+                  queryAllDeep(cur.shadowRoot, selector).forEach(el => found.push(el));
+                }
+                cur = walker.nextNode();
+              }
+            } catch (e) {}
+            return found;
           }
           function parseTtfCmap(bytes) {
             const cps = new Set();
@@ -161,18 +226,18 @@ object WebPlatformExtractor {
           const host = (location.hostname || '').toLowerCase();
           const isCx = /chaoxing|xuexitong/.test(host);
           const isYkt = /yuketang|xuetangx/.test(host);
+          const isZhs = /zhihuishu/.test(host);
+          const isMooc = /icourse163/.test(host);
           const items = [];
           const secretFontFamilies = [];
           const secretCodepoints = new Set();
           const secretCharTexts = new Set();
-          let apiFontUrl = '';
           let pageTitle = (document.title || '').replace(/\s*[-–|].*$/, '').trim();
 
           for (const w of wins) {
             let doc;
             try { doc = w.document; } catch (e) { continue; }
             const baseHref = doc.location ? doc.location.href : location.href;
-            try { if (doc.fonts && doc.fonts.ready) await doc.fonts.ready; } catch (e) {}
             try {
               const styles = Array.from(doc.querySelectorAll('style')).map(s => s.textContent || '');
               for (const cssText of styles) {
@@ -181,25 +246,34 @@ object WebPlatformExtractor {
                   const famM = blk.match(/font-family\s*:\s*['"]?([^'";}]+)['"]?/i);
                   const fam = famM ? famM[1].trim() : '';
                   const b64M = blk.match(/data:[^;]*font[^;]*;base64,([A-Za-z0-9+/=]+)/i);
-                  const urlM = blk.match(/url\(['"]?(https?:[^'")\s]+\.ttf[^'")\s]*)['"]?\)/i);
                   if (/cxsecret|ykt|yuketang|encrypt|secret/i.test(fam) || b64M) {
                     if (fam && !secretFontFamilies.includes(fam)) secretFontFamilies.push(fam);
                     if (b64M) parseTtfCmap(decodeBase64Bytes(b64M[1])).forEach(cp => secretCodepoints.add(cp));
-                    else if (urlM && !apiFontUrl) apiFontUrl = urlM[1];
                   }
                 }
               }
             } catch (e) {}
 
+            // 1) 雨课堂 API 载荷（含练习卷 problems 与 PPT 课件 slides 嵌题）
             const apiPayloads = w.__cctrApiPayloads || [];
             let matchedApi = false;
             for (let pi = apiPayloads.length - 1; pi >= 0; pi--) {
               const p = apiPayloads[pi];
               const dt = (p.data && p.data.data) ? p.data.data : p.data;
-              if (!dt || !Array.isArray(dt.problems) || !dt.problems.length) continue;
-              if (dt.name) pageTitle = String(dt.name);
-              if (dt.font && typeof dt.font === 'string' && !apiFontUrl) apiFontUrl = dt.font;
-              for (const pr of dt.problems) {
+              if (!dt) continue;
+              let probs = Array.isArray(dt.problems) ? dt.problems : [];
+              if (!probs.length && Array.isArray(dt.slides)) {
+                probs = dt.slides.filter(s => s && s.problem).map(s => {
+                  const pr = Object.assign({}, s.problem);
+                  if (!pr.Body && Array.isArray(s.shapes)) {
+                    pr.Body = s.shapes.map(sh => sh.Text || sh.text || '').filter(Boolean).join('<br/>');
+                  }
+                  return pr;
+                });
+              }
+              if (!probs.length) continue;
+              if (dt.name || dt.title) pageTitle = String(dt.name || dt.title);
+              for (const pr of probs) {
                 const qtype = String(pr.TypeText || pr.typeText || ({
                   0: '单选题', 1: '单选题', 2: '多选题', 3: '多选题', 4: '判断题', 5: '填空题', 6: '简答题'
                 }[String(pr.Type ?? pr.type)] || '综合题'));
@@ -218,7 +292,7 @@ object WebPlatformExtractor {
                   questionType: qtype, stemHtml: stem, options: opts,
                   answerHtml: String(ans || '').trim(),
                   analysisHtml: String(pr.Remark || pr.analysis || '').trim(),
-                  chapterName: String(dt.name || '雨课堂作业')
+                  chapterName: String(dt.name || dt.title || '雨课堂作业')
                 });
               }
               matchedApi = true;
@@ -226,7 +300,8 @@ object WebPlatformExtractor {
             }
             if (matchedApi) continue;
 
-            const cxNodes = Array.from(doc.querySelectorAll('.TiMu, .questionLi, .singleQuestion, div[id^="sigleQuestionDiv"]'));
+            // 2) 超星学习通 DOM
+            const cxNodes = queryAllDeep(doc, '.TiMu, .questionLi, .singleQuestion, div[id^="sigleQuestionDiv"]');
             const topCx = cxNodes.filter(el => !cxNodes.some(other => other !== el && other.contains(el)));
             if (topCx.length > 0) {
               topCx.forEach((el, idx) => {
@@ -268,33 +343,55 @@ object WebPlatformExtractor {
               continue;
             }
 
-            const yktNodes = Array.from(doc.querySelectorAll('.subject-item, .problem-item, .question-item, .exam-item, .exercise-item, [class*="question-item"]'));
-            const topYkt = yktNodes.filter(el => !yktNodes.some(other => other !== el && other.contains(el)));
-            topYkt.forEach((el, idx) => {
-              const stemEl = el.querySelector('.item-body, .problem-body, .stem, .title, [class*="stem"], [class*="title"]');
+            // 3) 中国大学MOOC (icourse163) DOM + Shadow DOM
+            const moocNodes = queryAllDeep(doc, '.u-questionItem, .m-choiceQuestion, .j-questionItem');
+            const topMooc = moocNodes.filter(el => !moocNodes.some(other => other !== el && other.contains(el)));
+            if (topMooc.length > 0) {
+              topMooc.forEach((el, idx) => {
+                const stemEl = el.querySelector('.j-qbody, .f-richEditorText, .qaDescription, .q-title');
+                const stemHtml = cleanHtmlNode(stemEl || el, baseHref);
+                if (!stemHtml) return;
+                const opts = [];
+                el.querySelectorAll('.choices li, .u-tbl li, .optionPos').forEach(o => {
+                  const h = cleanHtmlNode(o, baseHref);
+                  if (h) opts.push({ isTrue: /u-icon-correct|checked|right/i.test(o.innerHTML + ' ' + o.className), html: h });
+                });
+                const ansEl = el.querySelector('.tt2, .j-ans, .ans-right, .analysisInfo');
+                items.push({
+                  id: 'mooc:' + (idx + 1),
+                  questionType: opts.length > 0 ? '选择题' : '主观题',
+                  stemHtml, options: opts,
+                  answerHtml: cleanHtmlNode(ansEl, baseHref),
+                  analysisHtml: '',
+                  chapterName: pageTitle || '中国大学MOOC'
+                });
+              });
+              continue;
+            }
+
+            // 4) 智慧树 (Zhihuishu) & 雨课堂 & 通用在线题库 DOM
+            const genNodes = queryAllDeep(doc, '.exam_item, .subject_node, .subject-item, .problem-item, .question-item, .exam-item, .exercise-item, [class*="question-item"]');
+            const topGen = genNodes.filter(el => !genNodes.some(other => other !== el && other.contains(el)));
+            topGen.forEach((el, idx) => {
+              const stemEl = el.querySelector('.subject_describe, .smallStem_describe, .item-body, .problem-body, .stem, .title, [class*="stem"], [class*="title"]');
               const stemHtml = cleanHtmlNode(stemEl || el, baseHref);
               if (!stemHtml) return;
+              const typeEl = el.querySelector('.subject_type, .questionType, [class*="type"]');
+              let qtype = typeEl ? txtOf(typeEl).replace(/[【】\[\]()（）\d.、\s]/g, '') : '';
               const opts = [];
-              el.querySelectorAll('.item-option, .option-item, [class*="option-item"], li').forEach(o => {
+              el.querySelectorAll('.nodeLab, .subject_node_option, .item-option, .option-item, [class*="option-item"], li').forEach(o => {
                 const h = cleanHtmlNode(o, baseHref);
-                if (h) opts.push({ isTrue: /correct|right|checked/i.test(o.className || ''), html: h });
+                if (h) opts.push({ isTrue: /correct|right|checked|is-checked/i.test(o.className || ''), html: h });
               });
-              const ansEl = el.querySelector('.correct-answer, .answer, [class*="answer"]');
-              const anaEl = el.querySelector('.analysis, .remark, [class*="analysis"]');
+              const ansEl = el.querySelector('.correct-answer, .answer, .key_yes, [class*="answer"]');
+              const anaEl = el.querySelector('.analysis, .remark, .subject_analysis, [class*="analysis"]');
               items.push({
                 id: String(el.id || ('dom:' + (idx + 1))),
-                questionType: opts.length > 0 ? '选择题' : '问答题',
+                questionType: qtype || (opts.length > 0 ? '选择题' : '问答题'),
                 stemHtml, options: opts, answerHtml: cleanHtmlNode(ansEl, baseHref), analysisHtml: cleanHtmlNode(anaEl, baseHref),
                 chapterName: pageTitle || '网页提取'
               });
             });
-          }
-
-          if (apiFontUrl && secretCodepoints.size === 0) {
-            try {
-              const r = await fetch(apiFontUrl);
-              if (r.ok) parseTtfCmap(new Uint8Array(await r.arrayBuffer())).forEach(cp => secretCodepoints.add(cp));
-            } catch (e) {}
           }
 
           const usedChars = new Set();
@@ -324,7 +421,7 @@ object WebPlatformExtractor {
               if (b64) secretGlyphs.push({ char: ch, pngBase64: b64 });
             }
           }
-          const platform = isCx ? '超星学习通' : (isYkt ? '雨课堂' : '网页捕获');
+          const platform = isCx ? '超星学习通' : (isYkt ? '雨课堂' : (isZhs ? '智慧树' : (isMooc ? '中国大学MOOC' : '网页捕获')));
           return JSON.stringify({
             ok: items.length > 0,
             error: items.length > 0 ? '' : '当前页面未检测到题目节点，请进入具体的作业/测验详情页后再提取',
@@ -334,7 +431,7 @@ object WebPlatformExtractor {
             items: items,
             secretGlyphs: secretGlyphs
           });
-        })()
+        })();
     """
 
     fun parseTtfCmapCodepoints(ttfBytes: ByteArray): Set<Int> {

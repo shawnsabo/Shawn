@@ -1,4 +1,4 @@
-"""CCTRCloud Export Desktop - 入口"""
+"""知卷 · AI 备考工坊 (ZhiJuan Studio) - 桌面端入口"""
 from __future__ import annotations
 
 import os
@@ -47,7 +47,7 @@ def _report_fatal(exc_type, exc_value, exc_tb, *, source: str = "主线程") -> 
     log_path = _write_crash_log(f"未捕获异常 ({source})", tb_text)
     log_hint = f"\n\n详细日志已保存至:\n{log_path}" if log_path else ""
     _show_fatal_dialog(
-        "融智云考 · 印务台 启动/运行异常",
+        "知卷 · AI 备考工坊 启动/运行异常",
         f"程序遇到未处理错误（{source}）：\n{exc_value}{log_hint}",
     )
 
@@ -96,6 +96,7 @@ def _run_self_check(out_file: str = "") -> int:
     """运行环境自检：校验独立运行时 DLL、OCR 模型、网络组件与导出目录是否就绪。"""
     import certifi
     import onnxruntime
+    import pypdf
     import socksio
     from Crypto.Cipher import AES
     from PIL import Image
@@ -105,13 +106,30 @@ def _run_self_check(out_file: str = "") -> int:
     from cctr_export.core.database import init_db
     from cctr_export.core.integrity import sanitize_rich_html
     from cctr_export.core.kernels import get_export_dir
+    from cctr_export.core.process_guard import _ensure_win32_job
+    from cctr_export.plugins.ai_knowledge import PROVIDER_PRESETS
+    from cctr_export.plugins.builtin_ai import BUILTIN_MODELS
 
     init_db()
     export_dir = get_export_dir()
     ocr_ok = is_ocr_available()
+    assert ocr_ok, "ddddocr OCR 不可用"
+    # 实机验证精简版 ddddocr + common_old.onnx + PIL + ONNXRuntime 推理链路
+    import io
+    from PIL import ImageDraw
+    from cctr_export.core.captcha_ocr import recognize_captcha
+
+    buf = io.BytesIO()
+    im = Image.new("RGB", (120, 40), (255, 255, 255))
+    ImageDraw.Draw(im).text((15, 12), "8492", fill=(0, 0, 0))
+    im.save(buf, format="PNG")
+    assert recognize_captcha(buf.getvalue()), "OCR 模型推理返回空"
+
     sanitized = sanitize_rich_html("<table><tabody><tr><td>OK</td></tr></tabody></table>")
     assert "<tbody>" in sanitized
-    assert certifi.where()
+    assert certifi.where() and pypdf.__version__ and PROVIDER_PRESETS and BUILTIN_MODELS
+    if sys.platform == "win32":
+        assert _ensure_win32_job() is not None, "Win32 Job Object 守护句柄初始化失败"
     assert AES and Image and onnxruntime and socksio
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     summary = (
@@ -145,18 +163,41 @@ def main():
         from PySide6.QtWidgets import QApplication
         from cctr_export.core.database import init_db
         from cctr_export.ui import MainWindow
+        from cctr_export.ui.studio_web import _build_atelier_icon
+
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ZhiJuan.Studio.Desktop.5")
+            except Exception:
+                pass
 
         QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
         app = QApplication(sys.argv)
         # 校园网与国内教育平台直连优先，避免本地 Clash/VPN 系统代理破坏 TLS 握手导致内置浏览器白屏
         QNetworkProxyFactory.setUseSystemConfiguration(False)
         QNetworkProxy.setApplicationProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
-        app.setApplicationName("CCTRCloud Export Studio")
+        app.setApplicationName("ZhiJuan Studio")
+        app.setApplicationDisplayName("知卷 · AI 备考工坊")
+        app.setWindowIcon(_build_atelier_icon())
         app.setStyle("Fusion")
         app.setFont(QFont("Microsoft YaHei UI", 10))
         init_db()
 
         window = MainWindow()
+        app.aboutToQuit.connect(window.shutdown)
+        try:
+            import signal
+
+            def _handle_sig(_sig, _frame):
+                window.shutdown()
+                app.quit()
+
+            signal.signal(signal.SIGINT, _handle_sig)
+            signal.signal(signal.SIGTERM, _handle_sig)
+        except Exception:
+            pass
         window.show()
         sys.exit(app.exec())
     except SystemExit:

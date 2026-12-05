@@ -1,6 +1,8 @@
 package com.cctr.export.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -8,6 +10,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cctr.export.core.AiKnowledgeEngine
+import com.cctr.export.core.AiScenarioPreset
 import com.cctr.export.core.AnswerVariant
 import com.cctr.export.core.CaptchaOcr
 import com.cctr.export.core.CctrApiClient
@@ -15,8 +19,13 @@ import com.cctr.export.core.ChapterItem
 import com.cctr.export.core.ExportFormat
 import com.cctr.export.core.ExportedFileEntry
 import com.cctr.export.core.FormatConverter
+import com.cctr.export.core.FusedLayoutMode
+import com.cctr.export.core.MobileAiConfig
+import com.cctr.export.core.MobileKnowledgeTopic
+import com.cctr.export.core.MobileNoteItem
 import com.cctr.export.core.PdfAndZipExporter
 import com.cctr.export.core.PracticeItem
+import com.cctr.export.core.PreprocessSummary
 import com.cctr.export.core.QuestionItem
 import com.cctr.export.core.QuestionTypeItem
 import com.cctr.export.core.WebPlatformExtractor
@@ -48,7 +57,8 @@ enum class SourceTab(val label: String) {
     CCTR("融智云考"),
     CHAOXING("学习通"),
     YUKETANG("雨课堂"),
-    LOCAL_FILE("导入文件")
+    ZHIHUISHU("智慧树/MOOC"),
+    LOCAL_FILE("本地文件")
 }
 
 data class SavedAccount(
@@ -70,7 +80,8 @@ data class SavedFileUi(
 )
 
 data class MainUiState(
-    val activeTab: Int = 0, // 0=导出工作台, 1=任务进度, 2=本地文件
+    val darkMode: Boolean = false,
+    val activeTab: Int = 0, // 0=题库制版, 1=AI备考, 2=审校日志, 3=我的文件
     val wizardStep: Int = 1, // 1=接入源, 2=选练习, 3=导出设置
     val sourceTab: SourceTab = SourceTab.CCTR,
     val yuketangPresetKey: String = "yuketang",
@@ -112,7 +123,26 @@ data class MainUiState(
     val exportResult: ExportedFileEntry? = null,
     val exportError: String? = null,
     val logs: List<LogEntry> = emptyList(),
-    val savedFiles: List<SavedFileUi> = emptyList()
+    val savedFiles: List<SavedFileUi> = emptyList(),
+    // ── v5.5 AI 备考工坊状态 ──
+    val aiTitle: String = "知卷 AI 考点融合讲义",
+    val aiQuestions: List<QuestionItem> = emptyList(),
+    val aiNotes: List<MobileNoteItem> = emptyList(),
+    val aiTopics: List<MobileKnowledgeTopic> = emptyList(),
+    val aiActiveTopicIdx: Int = 0,
+    val aiPreprocess: PreprocessSummary = PreprocessSummary(),
+    val aiScenario: AiScenarioPreset = AiScenarioPreset.STANDARD,
+    val aiEngineMode: Int = 0, // 0=秒速离线归类, 1=一键跳豆包/千问, 2=局域网/云端AI直连
+    val aiConfig: MobileAiConfig = MobileAiConfig(),
+    val aiBusy: Boolean = false,
+    val aiStatusMsg: String = "",
+    val aiExplanations: Map<String, String> = emptyMap(),
+    val aiQuizMode: Boolean = false,
+    val aiQuizPicks: Map<String, List<Int>> = emptyMap(),
+    val aiQuizMultiDraft: Map<String, List<Int>> = emptyMap(),
+    val aiQuizSelfMarks: Map<String, Boolean> = emptyMap(),
+    val aiFusedLayout: FusedLayoutMode = FusedLayoutMode.INLINE,
+    val aiToast: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -132,12 +162,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val nextLogId = AtomicLong(1L)
     private var lastProgressPushMs = 0L
 
-    private val _state = MutableStateFlow(MainUiState(savedAccounts = loadSavedAccounts()))
+    private val _state = MutableStateFlow(
+        MainUiState(
+            darkMode = prefs.getBoolean("dark_mode", false),
+            savedAccounts = loadSavedAccounts(),
+            aiConfig = loadAiConfig()
+        )
+    )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
     init {
         refreshSavedFiles()
         loadCaptcha()
+    }
+
+    fun toggleDarkMode() {
+        val next = !_state.value.darkMode
+        prefs.edit().putBoolean("dark_mode", next).apply()
+        _state.update { it.copy(darkMode = next) }
+    }
+
+    fun clearAiToast() = _state.update { it.copy(aiToast = null) }
+
+    private fun showAiToast(msg: String) {
+        _state.update { it.copy(aiToast = msg) }
+        appendLog(msg)
+    }
+
+    private fun loadAiConfig(): MobileAiConfig {
+        return MobileAiConfig(
+            presetKey = prefs.getString("ai_preset", "lan_zhijuan") ?: "lan_zhijuan",
+            baseUrl = prefs.getString("ai_base_url", "http://192.168.1.100:11434/v1") ?: "http://192.168.1.100:11434/v1",
+            apiKey = prefs.getString("ai_api_key", "") ?: "",
+            modelName = prefs.getString("ai_model", "qwen3_1.7b") ?: "qwen3_1.7b"
+        )
+    }
+
+    fun updateAiConfig(next: MobileAiConfig) {
+        prefs.edit()
+            .putString("ai_preset", next.presetKey)
+            .putString("ai_base_url", next.baseUrl)
+            .putString("ai_api_key", next.apiKey)
+            .putString("ai_model", next.modelName)
+            .apply()
+        _state.update { it.copy(aiConfig = next) }
     }
 
     private suspend fun getOrInitOcr(): CaptchaOcr? {
@@ -224,7 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTab(tab: Int) {
-        if (tab == 2) refreshSavedFiles()
+        if (tab == 3) refreshSavedFiles()
         _state.update { it.copy(activeTab = tab) }
     }
 
@@ -234,6 +302,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setYuketangPreset(key: String) {
         _state.update { it.copy(yuketangPresetKey = key) }
+    }
+
+    fun updateBrowserPageHint(rawJson: String) {
+        if (_state.value.captureBusy) return
+        runCatching {
+            val o = JSONObject(rawJson)
+            val c = o.optInt("count", 0)
+            if (c > 0) {
+                _state.update { it.copy(browserStatus = "✓ 检测到当前页约 $c 道题，点击右上角「提取本页」即可捕获") }
+            }
+        }
     }
 
     fun openPlatformBrowser(presetKey: String) {
@@ -591,37 +670,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val allQuestions = withContext(Dispatchers.IO) {
-                    val sem = Semaphore(4)
-                    val done = AtomicInteger(0)
-                    val totalPractices = selected.size.coerceAtLeast(1)
-                    val chNames = filterChapters.map { it.name }.toSet()
-                    val qtNames = filterTypes.map { it.name }.toSet()
-                    coroutineScope {
-                        selected.map { p ->
-                            async(Dispatchers.IO) {
-                                sem.withPermit {
-                                    val qs = if (p.courseId == "__local_bank__") {
-                                        var raw = localBanks[p.id].orEmpty()
-                                        if (chNames.isNotEmpty()) raw = raw.filter { it.chapterName in chNames }
-                                        if (qtNames.isNotEmpty()) raw = raw.filter { it.questionType in qtNames }
-                                        raw
-                                    } else {
-                                        api.queryQuestions(p, filterChapters, filterTypes, s.practicedOnly)
-                                    }
-                                    val finishedCount = done.incrementAndGet()
-                                    appendLog("✓ 「${p.practiceName}」核对通过：${qs.size} 题")
-                                    updateExportProgressThrottled(
-                                        "已整合 $finishedCount/$totalPractices 项题库…",
-                                        0.02f + 0.25f * finishedCount / totalPractices,
-                                        force = finishedCount == totalPractices
-                                    )
-                                    qs
-                                }
-                            }
-                        }.awaitAll().flatten()
-                    }
-                }
+                val allQuestions = fetchSelectedPracticeQuestions(selected, filterChapters, filterTypes, s.practicedOnly)
                 val baseName = if (selected.size == 1) selected.first().practiceName else "多平台题库导出_${selected.size}份"
                 val result = when (s.exportFormat) {
                     ExportFormat.MERGED_PDF -> exporter.exportMergedPdf(allQuestions, s.answerVariant, baseName, s.smartPagination) { msg, frac ->
@@ -654,6 +703,488 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 appendLog("✗ 导出失败：${e.message}")
+            }
+        }
+    }
+
+    private suspend fun fetchSelectedPracticeQuestions(
+        selected: List<PracticeItem>,
+        filterChapters: List<ChapterItem> = emptyList(),
+        filterTypes: List<QuestionTypeItem> = emptyList(),
+        practicedOnly: Boolean = false
+    ): List<QuestionItem> = withContext(Dispatchers.IO) {
+        val sem = Semaphore(4)
+        val done = AtomicInteger(0)
+        val totalPractices = selected.size.coerceAtLeast(1)
+        val chNames = filterChapters.map { it.name }.toSet()
+        val qtNames = filterTypes.map { it.name }.toSet()
+        coroutineScope {
+            selected.map { p ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        val qs = if (p.courseId == "__local_bank__") {
+                            var raw = localBanks[p.id].orEmpty()
+                            if (chNames.isNotEmpty()) raw = raw.filter { it.chapterName in chNames }
+                            if (qtNames.isNotEmpty()) raw = raw.filter { it.questionType in qtNames }
+                            raw
+                        } else {
+                            api.queryQuestions(p, filterChapters, filterTypes, practicedOnly)
+                        }
+                        val finishedCount = done.incrementAndGet()
+                        updateExportProgressThrottled(
+                            "已整合 $finishedCount/$totalPractices 项题库…",
+                            0.02f + 0.25f * finishedCount / totalPractices,
+                            force = finishedCount == totalPractices
+                        )
+                        qs
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
+    // ── v5.5 AI 备考工坊交互动作 ──────────────────────────────────────────────
+
+    private fun refreshAiPreprocess(qs: List<QuestionItem>, notes: List<MobileNoteItem>) {
+        val rep = AiKnowledgeEngine.analyzePreprocess(qs, notes)
+        _state.update { it.copy(aiQuestions = qs, aiNotes = notes, aiPreprocess = rep) }
+    }
+
+    fun setAiTitle(v: String) = _state.update { it.copy(aiTitle = v) }
+    fun setAiScenario(sc: AiScenarioPreset) = _state.update { it.copy(aiScenario = sc) }
+    fun setAiEngineMode(mode: Int) = _state.update { it.copy(aiEngineMode = mode) }
+    fun setAiActiveTopic(idx: Int) = _state.update { it.copy(aiActiveTopicIdx = idx.coerceAtLeast(0)) }
+    fun setAiQuizMode(quiz: Boolean) = _state.update { it.copy(aiQuizMode = quiz) }
+    fun setAiFusedLayout(lay: FusedLayoutMode) = _state.update { it.copy(aiFusedLayout = lay) }
+
+    fun syncWorkspaceToAiStudio() {
+        val s = _state.value
+        val selected = s.practices.filter { it.id in s.selectedPracticeIds }.ifEmpty { s.practices }
+        if (selected.isEmpty()) {
+            showAiToast("请先在「题库制版」连接或导入题库")
+            return
+        }
+        _state.update { it.copy(aiBusy = true, aiStatusMsg = "正在同步工作台题库到 AI 备考工坊…", activeTab = 1) }
+        viewModelScope.launch {
+            try {
+                val qs = fetchSelectedPracticeQuestions(selected)
+                val title = if (selected.size == 1) selected.first().practiceName else "综合题库 (${selected.size}份)"
+                val rep = withContext(Dispatchers.Default) { AiKnowledgeEngine.analyzePreprocess(qs, _state.value.aiNotes) }
+                val topics = withContext(Dispatchers.Default) { AiKnowledgeEngine.offlineClassifyAndFuse(qs, _state.value.aiNotes) }
+                _state.update {
+                    it.copy(
+                        aiBusy = false,
+                        aiTitle = title,
+                        aiQuestions = qs,
+                        aiTopics = topics,
+                        aiActiveTopicIdx = 0,
+                        aiPreprocess = rep,
+                        aiStatusMsg = "✓ 已同步 ${qs.size} 道题并自动完成 ${topics.size} 个考点归类"
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(aiBusy = false, aiStatusMsg = "✗ 同步失败：${e.message}") }
+            }
+        }
+    }
+
+    fun importAiMaterials(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty() || _state.value.aiBusy) return
+        _state.update { it.copy(aiBusy = true, aiStatusMsg = "正在智能分流题库与课堂资料/板书…") }
+        viewModelScope.launch {
+            try {
+                var curQs = _state.value.aiQuestions
+                var curNotes = _state.value.aiNotes
+                var curTitle = _state.value.aiTitle
+                withContext(Dispatchers.IO) {
+                    for (uri in uris) {
+                        val name = queryUriDisplayName(context, uri)
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        if (ext in setOf("xlsx", "tsv", "csv")) {
+                            val (t, importedQs) = FormatConverter.importFromBytes(name, bytes)
+                            curQs = curQs + importedQs
+                            if (t.isNotBlank()) curTitle = t
+                        } else if (ext == "json") {
+                            val txt = String(bytes, Charsets.UTF_8)
+                            val root = runCatching { JSONObject(txt) }.getOrNull()
+                            if (root?.optString("schema") == "cctr_ai_knowledge_v1") {
+                                // 无损恢复完整知识图谱
+                                val (_, rQs) = runCatching { FormatConverter.importFromBytes(name, bytes) }.getOrElse { "" to emptyList() }
+                                val tArr = root.optJSONArray("topics") ?: JSONArray()
+                                val restoredTopics = (0 until tArr.length()).mapNotNull { i ->
+                                    val o = tArr.optJSONObject(i) ?: return@mapNotNull null
+                                    val fArr = o.optJSONArray("formulas") ?: JSONArray()
+                                    val qArr = o.optJSONArray("question_ids") ?: JSONArray()
+                                    MobileKnowledgeTopic(
+                                        id = o.optString("id", "tp_$i"),
+                                        name = o.optString("name", "考点"),
+                                        importance = o.optString("importance", "核心高频"),
+                                        summaryMd = o.optString("summary_md"),
+                                        formulas = (0 until fArr.length()).map { fArr.optString(it) },
+                                        questionIds = (0 until qArr.length()).map { qArr.optString(it) }
+                                    )
+                                }
+                                _state.update {
+                                    it.copy(
+                                        aiTitle = root.optString("title", curTitle),
+                                        aiQuestions = if (rQs.isNotEmpty()) rQs else curQs,
+                                        aiTopics = restoredTopics,
+                                        aiActiveTopicIdx = 0
+                                    )
+                                }
+                                continue
+                            } else {
+                                val (t, importedQs) = FormatConverter.importFromBytes(name, bytes)
+                                curQs = curQs + importedQs
+                                if (t.isNotBlank()) curTitle = t
+                            }
+                        } else {
+                            // 尝试判断是否为纯题库文件，否则作为课堂讲义/PPT/PDF/板书图片导入
+                            val maybeBank = if (ext in setOf("md", "txt", "docx")) {
+                                runCatching { FormatConverter.importFromBytes(name, bytes) }.getOrNull()
+                                    ?.takeIf { it.second.size >= 2 }
+                            } else null
+                            if (maybeBank != null) {
+                                curQs = curQs + maybeBank.second
+                                if (maybeBank.first.isNotBlank()) curTitle = maybeBank.first
+                            } else {
+                                val note = AiKnowledgeEngine.importNoteFromBytes(name, bytes) { pdfBytes ->
+                                    exporter.extractPdfText(pdfBytes)
+                                }
+                                curNotes = curNotes + note
+                            }
+                        }
+                    }
+                }
+                val rep = withContext(Dispatchers.Default) { AiKnowledgeEngine.analyzePreprocess(curQs, curNotes) }
+                val fused = if (curQs.isNotEmpty()) {
+                    withContext(Dispatchers.Default) { AiKnowledgeEngine.offlineClassifyAndFuse(curQs, curNotes) }
+                } else _state.value.aiTopics
+                _state.update {
+                    it.copy(
+                        aiBusy = false,
+                        aiTitle = curTitle,
+                        aiQuestions = curQs,
+                        aiNotes = curNotes,
+                        aiTopics = fused,
+                        aiPreprocess = rep,
+                        aiStatusMsg = "✓ 导入完成：当前共 ${curQs.size} 题 · ${curNotes.size} 份课堂资料"
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(aiBusy = false, aiStatusMsg = "✗ 资料导入失败：${e.message}") }
+            }
+        }
+    }
+
+    fun addManualAiNote(title: String, content: String) {
+        if (content.isBlank()) return
+        val cleaned = AiKnowledgeEngine.cleanNoteText(content)
+        val (tp, fs, kps) = AiKnowledgeEngine.extractNoteStructure(cleaned, title.ifBlank { "随堂重点笔记" })
+        val note = MobileNoteItem(
+            id = "note_${System.nanoTime()}",
+            title = title.ifBlank { tp },
+            sourceType = "md",
+            rawText = cleaned,
+            formulas = fs,
+            keyPoints = kps,
+            suggestedTopic = tp
+        )
+        val nextNotes = _state.value.aiNotes + note
+        refreshAiPreprocess(_state.value.aiQuestions, nextNotes)
+        showAiToast("✓ 已添加文字笔记「${note.title}」")
+    }
+
+    fun removeAiNote(noteId: String) {
+        val nextNotes = _state.value.aiNotes.filterNot { it.id == noteId }
+        refreshAiPreprocess(_state.value.aiQuestions, nextNotes)
+    }
+
+    fun clearAiWorkspace() {
+        _state.update {
+            it.copy(
+                aiQuestions = emptyList(),
+                aiNotes = emptyList(),
+                aiTopics = emptyList(),
+                aiActiveTopicIdx = 0,
+                aiPreprocess = PreprocessSummary(),
+                aiExplanations = emptyMap(),
+                aiQuizPicks = emptyMap(),
+                aiQuizMultiDraft = emptyMap(),
+                aiQuizSelfMarks = emptyMap(),
+                aiStatusMsg = "已清空 AI 工作区"
+            )
+        }
+    }
+
+    fun analyzeSingleNoteWithAi(noteId: String) {
+        val s = _state.value
+        val note = s.aiNotes.firstOrNull { it.id == noteId } ?: return
+        _state.update { it.copy(aiBusy = true, aiStatusMsg = "AI 正在识图/提炼「${note.title}」…") }
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    AiKnowledgeEngine.analyzeNoteWithAi(note, s.aiConfig)
+                }
+                val nextNotes = _state.value.aiNotes.map { if (it.id == noteId) updated else it }
+                val rep = AiKnowledgeEngine.analyzePreprocess(_state.value.aiQuestions, nextNotes)
+                _state.update {
+                    it.copy(
+                        aiBusy = false,
+                        aiNotes = nextNotes,
+                        aiPreprocess = rep,
+                        aiStatusMsg = "✓ 已完成「${updated.title}」提炼（${updated.formulas.size} 条公式）"
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(aiBusy = false, aiStatusMsg = "✗ 识图需配置局域网或云端视觉模型：${e.message}") }
+            }
+        }
+    }
+
+    fun runOfflineAiFusion() {
+        val s = _state.value
+        if (s.aiQuestions.isEmpty()) {
+            showAiToast("请先导入题库或从工作台同步练习")
+            return
+        }
+        viewModelScope.launch {
+            val topics = withContext(Dispatchers.Default) {
+                AiKnowledgeEngine.offlineClassifyAndFuse(s.aiQuestions, s.aiNotes)
+            }
+            _state.update {
+                it.copy(
+                    aiTopics = topics,
+                    aiActiveTopicIdx = 0,
+                    aiStatusMsg = "✓ 秒速完成 ${topics.size} 个考点与 ${s.aiNotes.size} 份资料融合"
+                )
+            }
+        }
+    }
+
+    fun runRemoteAiFusion() {
+        val s = _state.value
+        if (s.aiQuestions.isEmpty()) {
+            showAiToast("请先导入题库或从工作台同步练习")
+            return
+        }
+        _state.update { it.copy(aiBusy = true, aiStatusMsg = "正在连接 AI 引擎精编讲义…") }
+        viewModelScope.launch {
+            try {
+                val topics = withContext(Dispatchers.IO) {
+                    AiKnowledgeEngine.aiClassifyAndFuse(s.aiQuestions, s.aiNotes, s.aiConfig, s.aiScenario) { msg ->
+                        _state.update { st -> st.copy(aiStatusMsg = msg) }
+                    }
+                }
+                _state.update {
+                    it.copy(
+                        aiBusy = false,
+                        aiTopics = topics,
+                        aiActiveTopicIdx = 0,
+                        aiStatusMsg = "✓ AI 已完成 ${topics.size} 个核心考点的精讲生成"
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(aiBusy = false, aiStatusMsg = "✗ AI 连接失败：${e.message}") }
+            }
+        }
+    }
+
+    fun copyPromptForWebAssistant(context: Context): Boolean {
+        val s = _state.value
+        if (s.aiQuestions.isEmpty()) {
+            showAiToast("请先导入题库后再复制提示词")
+            return false
+        }
+        val prompt = AiKnowledgeEngine.buildWorkbenchPrompt(s.aiTitle, s.aiQuestions, s.aiNotes, s.aiScenario)
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("知卷AI备考提示词", prompt))
+        showAiToast("✓ 已复制免打字提示词（${s.aiScenario.badge}），粘贴发送即可！")
+        return true
+    }
+
+    fun applyExternalAiReply(rawText: String) {
+        val s = _state.value
+        if (s.aiQuestions.isEmpty()) {
+            showAiToast("请先导入题库")
+            return
+        }
+        try {
+            val topics = AiKnowledgeEngine.parseExternalAiReply(rawText, s.aiQuestions, s.aiNotes)
+            _state.update {
+                it.copy(
+                    aiTopics = topics,
+                    aiActiveTopicIdx = 0,
+                    aiStatusMsg = "✓ 已解析回填 ${topics.size} 个考点（${s.aiQuestions.size} 题全部归位）"
+                )
+            }
+            showAiToast("✓ 已成功导入 AI 整理的 ${topics.size} 个考点！")
+        } catch (e: Exception) {
+            showAiToast("✗ ${e.message ?: "回复解析失败"}")
+        }
+    }
+
+    fun updateActiveTopic(name: String, importance: String, summaryMd: String, formulasText: String) {
+        _state.update { s ->
+            if (s.aiActiveTopicIdx !in s.aiTopics.indices) return@update s
+            val fs = formulasText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val next = s.aiTopics.toMutableList()
+            next[s.aiActiveTopicIdx] = next[s.aiActiveTopicIdx].copy(
+                name = name.ifBlank { next[s.aiActiveTopicIdx].name },
+                importance = importance,
+                summaryMd = summaryMd,
+                formulas = AiKnowledgeEngine.dedupeMathFormulas(fs, 10)
+            )
+            s.copy(aiTopics = next)
+        }
+    }
+
+    fun addCustomAiTopic() {
+        _state.update { s ->
+            val newTp = MobileKnowledgeTopic(
+                id = "tp_custom_${System.nanoTime()}",
+                name = "自定义考点 ${s.aiTopics.size + 1}",
+                importance = "重要掌握",
+                summaryMd = "- **核心要点**：在此补充老师划重点内容。"
+            )
+            s.copy(aiTopics = s.aiTopics + newTp, aiActiveTopicIdx = s.aiTopics.size)
+        }
+    }
+
+    fun explainQuestionWithTutor(qid: String, followUp: String = "") {
+        val s = _state.value
+        val q = s.aiQuestions.firstOrNull { it.id == qid } ?: return
+        val tp = s.aiTopics.getOrNull(s.aiActiveTopicIdx)
+        _state.update { it.copy(aiExplanations = it.aiExplanations + (qid to "✨ 老师正在为你梳理推导思路…")) }
+        viewModelScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                AiKnowledgeEngine.explainQuestion(
+                    question = q,
+                    topic = tp,
+                    followUp = followUp,
+                    config = s.aiConfig,
+                    useRemoteAi = (s.aiEngineMode == 2)
+                )
+            }
+            _state.update { it.copy(aiExplanations = it.aiExplanations + (qid to text)) }
+        }
+    }
+
+    fun generateVariantsForActiveTopic() {
+        val s = _state.value
+        val tp = s.aiTopics.getOrNull(s.aiActiveTopicIdx) ?: return
+        val qMap = s.aiQuestions.associateBy { it.id }
+        val seeds = tp.questionIds.mapNotNull { qMap[it] }
+        if (seeds.isEmpty()) {
+            showAiToast("当前考点下暂无母题")
+            return
+        }
+        _state.update { it.copy(aiBusy = true, aiStatusMsg = "正在围绕「${tp.name}」命制并验算变式题…") }
+        viewModelScope.launch {
+            val variants = withContext(Dispatchers.IO) {
+                AiKnowledgeEngine.generateTopicVariants(tp, seeds, s.aiConfig, useRemoteAi = (s.aiEngineMode == 2))
+            }
+            if (variants.isEmpty()) {
+                _state.update { it.copy(aiBusy = false, aiStatusMsg = "未生成有效变式题") }
+                return@launch
+            }
+            _state.update { st ->
+                val nextQs = st.aiQuestions + variants
+                val nextTopics = st.aiTopics.toMutableList()
+                val idx = st.aiActiveTopicIdx.coerceIn(0, nextTopics.lastIndex)
+                nextTopics[idx] = nextTopics[idx].copy(questionIds = nextTopics[idx].questionIds + variants.map { it.id })
+                st.copy(
+                    aiBusy = false,
+                    aiQuestions = nextQs,
+                    aiTopics = nextTopics,
+                    aiStatusMsg = "✓ 已新增 ${variants.size} 道变式练习题"
+                )
+            }
+            showAiToast("✓ 已为「${tp.name}」新增 ${variants.size} 道变式题！")
+        }
+    }
+
+    // ── 原生交互刷题自测判分 ──
+    fun pickQuizOption(qid: String, optIdx: Int, isMulti: Boolean) {
+        _state.update { s ->
+            if (!isMulti) {
+                s.copy(aiQuizPicks = s.aiQuizPicks + (qid to listOf(optIdx)))
+            } else {
+                if (qid in s.aiQuizPicks) return@update s
+                val cur = (s.aiQuizMultiDraft[qid] ?: emptyList()).toMutableSet()
+                if (!cur.add(optIdx)) cur.remove(optIdx)
+                s.copy(aiQuizMultiDraft = s.aiQuizMultiDraft + (qid to cur.sorted()))
+            }
+        }
+    }
+
+    fun confirmMultiQuiz(qid: String) {
+        _state.update { s ->
+            val draft = s.aiQuizMultiDraft[qid].orEmpty()
+            if (draft.isEmpty()) s else s.copy(aiQuizPicks = s.aiQuizPicks + (qid to draft.sorted()))
+        }
+    }
+
+    fun markOpenQuizQuestion(qid: String, correct: Boolean) {
+        _state.update { it.copy(aiQuizSelfMarks = it.aiQuizSelfMarks + (qid to correct)) }
+    }
+
+    fun resetQuizProgress() {
+        _state.update { it.copy(aiQuizPicks = emptyMap(), aiQuizMultiDraft = emptyMap(), aiQuizSelfMarks = emptyMap()) }
+    }
+
+    // ── AI 融合讲义多格式导出 (PDF / Word / 交互 HTML / Markdown / JSON) ──
+    fun exportAiBundle(kind: String) {
+        val s = _state.value
+        if (s.aiTopics.isEmpty() || s.aiBusy) {
+            showAiToast("请先生成考点目录后再导出")
+            return
+        }
+        _state.update { it.copy(aiBusy = true, aiStatusMsg = "正在制版导出 AI 复习成品…") }
+        viewModelScope.launch {
+            try {
+                val savedName = when (kind) {
+                    "pdf" -> {
+                        val html = AiKnowledgeEngine.buildFusedTopicHtml(
+                            s.aiTitle, s.aiTopics, s.aiQuestions, s.aiNotes, s.answerVariant, s.aiFusedLayout
+                        )
+                        val entry = exporter.exportCustomHtmlToPdf(html, s.aiTitle, s.aiQuestions.size) { msg, _ ->
+                            _state.update { st -> st.copy(aiStatusMsg = msg) }
+                        }
+                        entry.name
+                    }
+                    "docx" -> {
+                        val bytes = AiKnowledgeEngine.exportFusedDocx(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
+                        exporter.saveRawExportBytes(
+                            bytes, s.aiTitle, "融合讲义", "docx",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            s.aiQuestions.size
+                        ).name
+                    }
+                    "html" -> {
+                        val bytes = AiKnowledgeEngine.exportInteractiveQuizHtml(s.aiTitle, s.aiTopics, s.aiQuestions)
+                        exporter.saveRawExportBytes(bytes, s.aiTitle, "交互刷题讲义", "html", "text/html", s.aiQuestions.size).name
+                    }
+                    "md" -> {
+                        val bytes = AiKnowledgeEngine.exportFusedMarkdown(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
+                        exporter.saveRawExportBytes(bytes, s.aiTitle, "融合讲义", "md", "text/markdown", s.aiQuestions.size).name
+                    }
+                    else -> {
+                        val bytes = AiKnowledgeEngine.exportKnowledgeGraphJson(s.aiTitle, s.aiTopics, s.aiQuestions, s.aiNotes)
+                        exporter.saveRawExportBytes(bytes, s.aiTitle, "知识图谱", "json", "application/json", s.aiQuestions.size).name
+                    }
+                }
+                refreshSavedFiles()
+                _state.update {
+                    it.copy(
+                        aiBusy = false,
+                        aiStatusMsg = "✓ 已导出至 Download/CCTRExport：$savedName"
+                    )
+                }
+                showAiToast("✓ 导出成功：$savedName（可在「我的文件」直接打开或分享）")
+            } catch (e: Exception) {
+                _state.update { it.copy(aiBusy = false, aiStatusMsg = "✗ 导出失败：${e.message}") }
             }
         }
     }

@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.cctr.export.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -92,9 +94,10 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private val NAV_TABS = listOf(
-    Triple(0, "01", "工作台"),
-    Triple(1, "02", "审校日志"),
-    Triple(2, "03", "本地归档")
+    Triple(0, "01", "题库制版"),
+    Triple(1, "02", "AI 备考"),
+    Triple(2, "03", "审校日志"),
+    Triple(3, "04", "我的文件")
 )
 
 private val WIZARD_STEPS = listOf(
@@ -180,7 +183,8 @@ fun MainScreen(vm: MainViewModel) {
 private fun MainStageBody(vm: MainViewModel, state: MainUiState, isTablet: Boolean, isExpanded: Boolean) {
     when (state.activeTab) {
         0 -> WorkspaceStage(vm, state, isTablet = isTablet, isExpanded = isExpanded)
-        1 -> AuditLogsStage(vm, state, isTablet = isTablet)
+        1 -> AiStudioStage(vm, state, isTablet = isTablet)
+        2 -> AuditLogsStage(vm, state, isTablet = isTablet)
         else -> ArchiveFilesStage(state, isTablet = isTablet)
     }
 }
@@ -233,10 +237,22 @@ private fun AtelierTabletRail(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AtelierRegistrationMark(Modifier.size(16.dp))
-                Text("融智印务台", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
+                Image(
+                    painter = painterResource(id = R.drawable.brand_logo),
+                    contentDescription = "知卷",
+                    modifier = Modifier.size(26.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("知卷 · AI 备考工坊", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = CctrColors.InkPrimary, maxLines = 1)
+                    Text("ZHIJUAN STUDIO · V5.5", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                }
+                Text(
+                    text = if (state.darkMode) "☀" else "☾",
+                    fontSize = 14.sp,
+                    color = CctrColors.InkSecondary,
+                    modifier = Modifier.clickable { vm.toggleDarkMode() }.padding(4.dp)
+                )
             }
-            Text("A4 TYPESETTING", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted, letterSpacing = 0.8.sp)
         }
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
 
@@ -273,7 +289,7 @@ private fun AtelierTabletRail(
                     color = if (selected) CctrColors.InkPrimary else CctrColors.InkSecondary,
                     modifier = Modifier.weight(1f)
                 )
-                if (idx == 2 && state.savedFiles.isNotEmpty()) {
+                if (idx == 3 && state.savedFiles.isNotEmpty()) {
                     Surface(
                         color = CctrColors.BgSubtle,
                         shape = RoundedCornerShape(4.dp),
@@ -359,64 +375,44 @@ private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                AtelierRegistrationMark(Modifier.size(16.dp))
+                Image(
+                    painter = painterResource(id = R.drawable.brand_logo),
+                    contentDescription = "知卷",
+                    modifier = Modifier.size(24.dp)
+                )
                 Text(
                     text = when (state.activeTab) {
-                        0 -> "融智云考 · 印务台"
-                        1 -> "审校日志"
-                        else -> "本地归档"
+                        0 -> "知卷 · AI 备考工坊"
+                        1 -> "AI 智能复习与自测"
+                        2 -> "运行与审校日志"
+                        else -> "我的导出文件"
                     },
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = CctrColors.InkPrimary
                 )
             }
-            if (state.practices.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        color = CctrColors.StatusOkSoft,
-                        border = BorderStroke(1.dp, CctrColors.StatusOk.copy(alpha = 0.25f)),
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        ) {
-                            Box(modifier = Modifier.size(5.dp).background(CctrColors.StatusOk, CircleShape))
-                            Text(state.username, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.StatusOk, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    color = CctrColors.BgSheetSoft,
+                    border = BorderStroke(1.dp, CctrColors.BorderHairline),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.clickable { vm.toggleDarkMode() }
+                ) {
+                    Text(
+                        text = if (state.darkMode) "☀ 浅色" else "☾ 深色",
+                        fontSize = 10.5.sp,
+                        color = CctrColors.InkSecondary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                    )
+                }
+                if (state.practices.isNotEmpty()) {
                     Text(
                         text = "断开",
                         fontSize = 12.sp,
                         color = CctrColors.InkSecondary,
                         modifier = Modifier.clickable { vm.signOut() }.padding(horizontal = 4.dp, vertical = 4.dp)
                     )
-                }
-            } else {
-                Surface(
-                    color = CctrColors.BgSheetSoft,
-                    border = BorderStroke(1.dp, CctrColors.BorderHairline),
-                    shape = RoundedCornerShape(4.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .background(if (state.ocrReady) CctrColors.StatusOk else CctrColors.InkMuted, CircleShape)
-                        )
-                        Text(
-                            text = if (state.ocrReady) "ONNX 就绪" else "ONNX 加载中",
-                            fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = CctrColors.InkSecondary
-                        )
-                    }
                 }
             }
         }
@@ -924,7 +920,7 @@ private fun QuickUtilityColumn(vm: MainViewModel, state: MainUiState) {
                         "全部归档",
                         fontSize = 11.5.sp,
                         color = CctrColors.InkSecondary,
-                        modifier = Modifier.clickable { vm.setTab(2) }.padding(horizontal = 4.dp, vertical = 2.dp)
+                        modifier = Modifier.clickable { vm.setTab(3) }.padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
@@ -1170,6 +1166,36 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                         text = "打开雨课堂微信扫码登录 →",
                         onClick = { vm.openPlatformBrowser(state.yuketangPresetKey) }
                     )
+                }
+
+                SourceTab.ZHIHUISHU -> {
+                    Surface(
+                        color = CctrColors.BgSheetSoft,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, CctrColors.BorderHairline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("智慧树 & 中国大学MOOC 测验捕获", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
+                            Text(
+                                "支持多嵌套 iframe 与 Shadow DOM 题目自动扫描；登录后进入章节测试或作业查看页，待顶部提示检测到题目后点击「提取本页」。",
+                                fontSize = 11.5.sp,
+                                color = CctrColors.InkSecondary
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AtelierPrimaryButton(
+                            text = "打开智慧树 →",
+                            onClick = { vm.openPlatformBrowser("zhihuishu") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AtelierPrimaryButton(
+                            text = "打开中国大学MOOC →",
+                            onClick = { vm.openPlatformBrowser("icourse163") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 SourceTab.LOCAL_FILE -> {
@@ -1931,7 +1957,15 @@ private fun ArchiveFileRowCard(context: Context, item: SavedFileUi) {
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${item.sizeKb} KB · 点击打开或分享成稿", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted, maxLines = 1)
+                Text("${item.sizeKb} KB · 点击打开预览", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted, maxLines = 1)
+            }
+            Surface(
+                color = CctrColors.BgSheetSoft,
+                border = BorderStroke(1.dp, CctrColors.LineStrong),
+                shape = RoundedCornerShape(5.dp),
+                modifier = Modifier.clickable { shareExportedFile(context, item.file) }
+            ) {
+                Text("分享", fontSize = 11.5.sp, color = CctrColors.InkPrimary, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
             }
         }
 
@@ -2054,6 +2088,11 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript(WebPlatformExtractor.XHR_INTERCEPT_JS, null)
+                            view?.postDelayed({
+                                view.evaluateJavascript(WebPlatformExtractor.DETECT_PAGE_STATUS_JS) { raw ->
+                                    vm.updateBrowserPageHint(decodeJsResult(raw))
+                                }
+                            }, 900L)
                         }
                     }
                     webViewRef = this
@@ -2064,20 +2103,35 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
     }
 }
 
-private fun openExportedFile(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+private fun mimeForExportFile(file: File): String {
     val n = file.name.lowercase()
-    val mime = when {
+    return when {
         n.endsWith(".zip") -> "application/zip"
         n.endsWith(".xlsx") -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        n.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        n.endsWith(".html") || n.endsWith(".htm") -> "text/html"
         n.endsWith(".tsv") -> "text/tab-separated-values"
         n.endsWith(".md") -> "text/markdown"
         n.endsWith(".json") -> "application/json"
         else -> "application/pdf"
     }
+}
+
+private fun openExportedFile(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, mime)
+        setDataAndType(uri, mimeForExportFile(file))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(intent, "打开导出成稿"))
+}
+
+private fun shareExportedFile(context: Context, file: File) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = mimeForExportFile(file)
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, "分享导出成稿"))
 }

@@ -3,1926 +3,833 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CCTR Atelier · 融智云考印务工作台</title>
-<style>
-  :root {
-    --frame: #f4f3ef;
-    --paper: #ffffff;
-    --sheet-soft: #faf9f6;
-    --well: #eae7e0;
-    --well-hover: #e2ded5;
-    --line: #e2dfd7;
-    --line-strong: #cbc7bd;
-    --ink: #141413;
-    --ink-2: #57544e;
-    --ink-3: #8a867e;
-    --btn-bg: #141413;
-    --btn-fg: #faf9f6;
-    --btn-hover: #2c2b28;
-    --vermilion: #c83e2b;
-    --vermilion-soft: #faf0ee;
-    --vermilion-line: rgba(200, 62, 43, 0.28);
-    --jade: #1e6b4e;
-    --jade-soft: #edf5f1;
-    --jade-line: rgba(30, 107, 78, 0.28);
-    --amber: #a16207;
-    --amber-soft: #fef9c3;
-    --shadow-sheet: 0 1px 2px rgba(20, 20, 19, 0.04), 0 8px 24px -12px rgba(20, 20, 19, 0.08);
-    --font: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
-    --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
-  }
-
-  html.dark {
-    --frame: #0e0e0d;
-    --paper: #151514;
-    --sheet-soft: #1a1a18;
-    --well: #1e1e1c;
-    --well-hover: #272624;
-    --line: #262523;
-    --line-strong: #3a3835;
-    --ink: #ededea;
-    --ink-2: #a3a09a;
-    --ink-3: #6e6b65;
-    --btn-bg: #ededea;
-    --btn-fg: #141413;
-    --btn-hover: #d8d6d0;
-    --vermilion: #e26250;
-    --vermilion-soft: rgba(226, 98, 80, 0.13);
-    --vermilion-line: rgba(226, 98, 80, 0.34);
-    --jade: #4ead89;
-    --jade-soft: rgba(78, 173, 137, 0.13);
-    --jade-line: rgba(78, 173, 137, 0.32);
-    --amber: #eab308;
-    --amber-soft: rgba(234, 179, 8, 0.13);
-    --shadow-sheet: 0 2px 12px rgba(0, 0, 0, 0.45);
-  }
-
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    height: 100%;
-    font-family: var(--font);
-    background: var(--frame);
-    color: var(--ink);
-    font-size: 13.5px;
-    line-height: 1.5;
-    overflow: hidden;
-    -webkit-font-smoothing: antialiased;
-  }
-  button, input, select { font-family: inherit; color: inherit; }
-  button:focus-visible, input:focus-visible, select:focus-visible { outline: 1.5px solid var(--ink); outline-offset: 2px; }
-  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-
-  .app { display: flex; flex-direction: column; height: 100vh; width: 100vw; border: 1px solid var(--line); }
-  body.maximized .app { border-color: transparent; }
-
-  /* ── Frameless Edge Resize Zones ────────────────────────── */
-  .resize-edge { position: fixed; z-index: 200; }
-  body.maximized .resize-edge { display: none; }
-  .resize-n  { top: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
-  .resize-s  { bottom: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
-  .resize-w  { left: 0; top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
-  .resize-e  { right: 0; top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
-  .resize-nw { top: 0; left: 0; width: 9px; height: 9px; cursor: nwse-resize; }
-  .resize-ne { top: 0; right: 0; width: 9px; height: 9px; cursor: nesw-resize; }
-  .resize-sw { bottom: 0; left: 0; width: 9px; height: 9px; cursor: nesw-resize; }
-  .resize-se { bottom: 0; right: 0; width: 9px; height: 9px; cursor: nwse-resize; }
-
-  /* ── Integrated Frameless Window Controls ───────────────── */
-  .win-controls {
-    display: inline-flex; align-items: stretch; align-self: stretch;
-    margin-left: 4px; margin-right: -18px;
-    border-left: 1px solid var(--line);
-  }
-  .win-btn {
-    width: 44px; border: none; background: transparent;
-    color: var(--ink-2); cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center;
-    transition: background 0.12s, color 0.12s;
-  }
-  .win-btn:hover { background: var(--well); color: var(--ink); }
-  .win-btn.win-close:hover { background: #c83e2b; color: #faf9f6; }
-  .win-btn svg { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.5; }
-
-  /* ── Top Precision Bar (48px) ───────────────────────────── */
-  .topbar {
-    min-height: 48px;
-    background: var(--paper);
-    border-bottom: 1px solid var(--line);
-    padding: 0 18px;
-    display: flex;
-    align-items: stretch;
-    justify-content: space-between;
-    gap: 12px;
-    user-select: none;
-    flex-shrink: 0;
-  }
-  .top-left, .top-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .top-left { align-items: stretch; }
-
-  .brand {
-    display: flex; align-items: center; gap: 9px;
-    padding-right: 14px;
-  }
-  .brand-mark { width: 18px; height: 18px; color: var(--ink); flex-shrink: 0; }
-  .brand-name { font-size: 13.5px; font-weight: 600; letter-spacing: -0.015em; white-space: nowrap; }
-  .vtick { width: 1px; height: 18px; background: var(--line); align-self: center; flex-shrink: 0; }
-
-  .top-nav { display: flex; align-items: stretch; gap: 2px; margin-left: 2px; }
-  .nav-tab {
-    position: relative;
-    border: none; background: transparent;
-    padding: 0 12px;
-    font-size: 13px; font-weight: 500; color: var(--ink-3);
-    cursor: pointer;
-    display: inline-flex; align-items: center; gap: 6px;
-    transition: color 0.14s ease;
-    white-space: nowrap;
-  }
-  .nav-tab:hover { color: var(--ink); }
-  .nav-tab.active { color: var(--ink); font-weight: 600; }
-  .nav-tab.active::after {
-    content: "";
-    position: absolute; left: 10px; right: 10px; bottom: 0;
-    height: 2px; background: var(--ink);
-  }
-  .tab-count {
-    font-family: var(--mono);
-    font-size: 10.5px; font-weight: 600;
-    padding: 1px 5px; border-radius: 4px;
-    background: var(--well); color: var(--ink-2);
-  }
-
-  .session-chip {
-    display: none; align-items: center; gap: 6px;
-    height: 30px; max-width: 158px; white-space: nowrap; overflow: hidden;
-    padding: 0 9px; border-radius: 6px;
-    background: var(--jade-soft); border: 1px solid var(--jade-line);
-    color: var(--jade); font-size: 11.5px; font-weight: 600;
-  }
-  .session-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-chip.show { display: inline-flex; }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
-  .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--jade); animation: pulse 1.2s ease-in-out infinite; flex-shrink: 0; }
-  @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.45); opacity: 0.45; } }
-
-  .tool-group {
-    display: inline-flex; align-items: center;
-    border: 1px solid var(--line); border-radius: 6px;
-    background: var(--sheet-soft);
-    overflow: hidden;
-  }
-  .tool-btn {
-    height: 30px; border: none; background: transparent;
-    padding: 0 10px; font-size: 12px; color: var(--ink-2);
-    cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
-    transition: background 0.14s, color 0.14s; white-space: nowrap;
-  }
-  .tool-btn:hover { background: var(--well); color: var(--ink); }
-  .tool-btn + .tool-btn { border-left: 1px solid var(--line); }
-  .tool-btn svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.8; flex-shrink: 0; }
-  .tool-dir-text { max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11px; }
-
-  .icon-btn {
-    width: 30px; height: 30px;
-    border: 1px solid var(--line); background: var(--sheet-soft);
-    border-radius: 6px; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center;
-    color: var(--ink-2); transition: background 0.14s, color 0.14s;
-  }
-  .icon-btn:hover { background: var(--well); color: var(--ink); }
-  .icon-btn svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
-
-  .activity-btn {
-    height: 30px; padding: 0 10px;
-    border: 1px solid var(--line); border-radius: 6px;
-    background: var(--sheet-soft); color: var(--ink-2);
-    font-size: 12px; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 7px;
-    transition: all 0.14s; max-width: 220px;
-  }
-  .activity-btn:hover { border-color: var(--line-strong); color: var(--ink); background: var(--well); }
-  .activity-btn.busy { background: var(--jade-soft); border-color: var(--jade-line); color: var(--jade); }
-  .activity-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  /* ── Main Canvas & Views ─────────────────────────────────── */
-  .stage { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .view { display: none; flex: 1; flex-direction: column; min-height: 0; }
-  .view.active { display: flex; }
-
-  /* Architectural 3-Step Index Strip */
-  .index-strip {
-    height: 40px; min-height: 40px;
-    background: var(--sheet-soft);
-    border-bottom: 1px solid var(--line);
-    padding: 0 28px;
-    display: flex; align-items: stretch; justify-content: space-between;
-  }
-  .step-tabs { display: flex; align-items: stretch; gap: 24px; }
-  .step-tab {
-    position: relative;
-    border: none; background: transparent;
-    display: inline-flex; align-items: center; gap: 8px;
-    font-size: 12.5px; font-weight: 500; color: var(--ink-3);
-    cursor: pointer; transition: color 0.14s;
-  }
-  .step-tab .idx { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
-  .step-tab:hover:not(:disabled) { color: var(--ink); }
-  .step-tab.active { color: var(--ink); font-weight: 600; }
-  .step-tab.active .idx { color: var(--ink); }
-  .step-tab.active::after {
-    content: ""; position: absolute; left: 0; right: 0; bottom: 0;
-    height: 2px; background: var(--ink);
-  }
-  .step-tab.done { color: var(--ink-2); }
-  .step-tab.done .idx { color: var(--jade); }
-  .step-tab:disabled { opacity: 0.4; cursor: default; }
-  .strip-meta {
-    display: flex; align-items: center; gap: 10px;
-    font-family: var(--mono); font-size: 11px; color: var(--ink-3);
-  }
-
-  .scroll-body { flex: 1; overflow-y: auto; padding: 28px 32px 36px; display: flex; flex-direction: column; }
-
-  /* ── Common Controls ────────────────────────────────────── */
-  .btn {
-    height: 36px; padding: 0 14px; border-radius: 6px;
-    font-size: 12.5px; font-weight: 600;
-    border: 1px solid transparent; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    transition: background 0.14s, border-color 0.14s, opacity 0.14s;
-    white-space: nowrap;
-  }
-  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
-  .btn-carbon { background: var(--btn-bg); color: var(--btn-fg); }
-  .btn-carbon:hover:not(:disabled) { background: var(--btn-hover); }
-  .btn-outline { background: var(--paper); color: var(--ink); border-color: var(--line-strong); }
-  .btn-outline:hover:not(:disabled) { background: var(--well); }
-  .btn-text { background: transparent; color: var(--ink-2); padding: 0 10px; }
-  .btn-text:hover:not(:disabled) { color: var(--ink); background: var(--well); }
-  .btn-danger-text { background: transparent; color: var(--ink-3); padding: 0 9px; font-size: 12px; font-weight: 500; }
-  .btn-danger-text:hover { color: var(--vermilion); background: var(--vermilion-soft); }
-
-  .input {
-    width: 100%; height: 38px; padding: 0 12px;
-    border-radius: 6px; border: 1px solid var(--line-strong);
-    background: var(--paper); font-size: 13px; color: var(--ink);
-    transition: border-color 0.14s, background 0.14s;
-  }
-  .input:focus { outline: none; border-color: var(--ink); }
-  .input::placeholder { color: var(--ink-3); }
-
-  /* ── Step 0: Quick Desk + Auth Form ────────────────────── */
-  .auth-wrap {
-    flex: 1; display: flex; align-items: center; justify-content: center;
-    padding: 8px 0 16px;
-  }
-  .auth-grid {
-    width: 100%; max-width: 960px;
-    display: grid; grid-template-columns: 1fr 400px;
-    gap: 28px; align-items: start;
-  }
-  .auth-desk { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-  .desk-card {
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 18px 20px; box-shadow: var(--shadow-sheet);
-  }
-  .desk-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding-bottom: 11px; margin-bottom: 12px; border-bottom: 1px solid var(--line);
-  }
-  .desk-head h3 { font-size: 13.5px; font-weight: 600; color: var(--ink); }
-  .desk-links { display: inline-flex; align-items: center; gap: 10px; }
-  .desk-link {
-    border: none; background: transparent; padding: 0;
-    font-size: 11.5px; color: var(--ink-3); cursor: pointer;
-  }
-  .desk-link:hover { color: var(--ink); }
-
-  .acc-list { display: flex; flex-wrap: wrap; gap: 8px; }
-  .acc-chip {
-    display: inline-flex; align-items: center; gap: 8px;
-    background: var(--sheet-soft); border: 1px solid var(--line);
-    border-radius: 6px; padding: 7px 10px; transition: border-color 0.14s, background 0.14s;
-  }
-  .acc-chip:hover { border-color: var(--line-strong); background: var(--well); }
-  .acc-fill {
-    border: none; background: transparent; padding: 0; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 8px; text-align: left;
-  }
-  .acc-school {
-    font-family: var(--mono); font-size: 10.5px; font-weight: 600;
-    padding: 1px 6px; border-radius: 4px;
-    background: var(--well); color: var(--ink-2);
-  }
-  .acc-user { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--ink); }
-  .acc-del {
-    border: none; background: transparent; color: var(--ink-3);
-    cursor: pointer; font-size: 13px; line-height: 1; padding: 1px 3px; border-radius: 3px;
-  }
-  .acc-del:hover { color: var(--vermilion); background: var(--vermilion-soft); }
-
-  .quick-list { display: flex; flex-direction: column; }
-  .quick-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 9px 2px; border-bottom: 1px solid var(--line);
-  }
-  .quick-row:last-child { border-bottom: none; padding-bottom: 2px; }
-  .quick-main { min-width: 0; flex: 1; }
-  .quick-name { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .quick-meta { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); margin-top: 2px; }
-  .quick-empty { font-size: 12px; color: var(--ink-3); padding: 8px 0 4px; }
-
-  .auth-sheet {
-    background: var(--paper);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 26px 26px 24px;
-    box-shadow: var(--shadow-sheet);
-  }
-  .sheet-head {
-    display: flex; align-items: baseline; justify-content: space-between;
-    padding-bottom: 16px; margin-bottom: 18px;
-    border-bottom: 1px solid var(--line);
-  }
-  .sheet-head h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
-  .sheet-head span { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); letter-spacing: 0.05em; }
-
-  .field { margin-bottom: 14px; }
-  .field label {
-    display: flex; justify-content: space-between; align-items: center;
-    font-size: 11.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px;
-  }
-  .input-wrap { position: relative; display: flex; align-items: center; }
-  .eye-btn {
-    position: absolute; right: 7px; border: none; background: transparent;
-    color: var(--ink-3); cursor: pointer; padding: 5px; border-radius: 4px;
-    display: flex; align-items: center; justify-content: center;
-  }
-  .eye-btn:hover { color: var(--ink); }
-
-  .captcha-box {
-    display: flex; align-items: stretch; height: 38px;
-    border: 1px solid var(--line-strong); border-radius: 6px;
-    background: var(--paper); overflow: hidden;
-  }
-  .captcha-box:focus-within { border-color: var(--ink); }
-  .captcha-input {
-    flex: 1; min-width: 0; border: none; background: transparent;
-    padding: 0 12px; font-family: var(--mono); font-size: 14px; font-weight: 600;
-    letter-spacing: 0.14em; outline: none;
-  }
-  .captcha-img-cell {
-    width: 106px; flex-shrink: 0;
-    border-left: 1px solid var(--line); background: #ffffff;
-    display: flex; align-items: center; justify-content: center; cursor: pointer;
-  }
-  .captcha-img-cell img { width: 100%; height: 100%; object-fit: contain; display: none; }
-  .ocr-note { font-family: var(--mono); font-size: 11px; color: var(--jade); font-weight: 500; }
-  .ocr-note.wait { color: var(--ink-3); }
-
-  .err-strip {
-    display: none; margin-top: 12px; padding: 9px 11px;
-    border-radius: 6px; border: 1px solid var(--vermilion-line);
-    background: var(--vermilion-soft); color: var(--vermilion);
-    font-size: 12px; line-height: 1.5;
-  }
-  .err-strip.show { display: block; }
-
-  /* ── Step 1: Catalog Ledger Grid ─────────────────────────── */
-  .container { width: 100%; max-width: 1080px; margin: 0 auto; display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-  .search-box { position: relative; flex: 1; min-width: 220px; max-width: 380px; }
-  .search-box svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; stroke: var(--ink-3); fill: none; pointer-events: none; }
-  .search-box input { padding-left: 32px; height: 36px; }
-
-  .course-grid {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-    gap: 10px; align-content: start; margin-bottom: 20px;
-  }
-  .course-card {
-    position: relative;
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 14px 16px;
-    cursor: pointer; display: flex; align-items: flex-start; gap: 12px;
-    transition: border-color 0.14s, background 0.14s;
-  }
-  .course-card:hover { border-color: var(--line-strong); }
-  .course-card.selected { border-color: var(--ink); background: var(--sheet-soft); }
-  .course-card.selected::before {
-    content: ""; position: absolute; left: 0; top: 8px; bottom: 8px;
-    width: 3px; border-radius: 0 2px 2px 0; background: var(--ink);
-  }
-  .sq-check {
-    width: 16px; height: 16px; border-radius: 3px; margin-top: 2px;
-    border: 1.5px solid var(--line-strong); background: var(--paper);
-    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-  }
-  .course-card.selected .sq-check { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-fg); }
-  .sq-check svg { width: 11px; height: 11px; stroke: currentColor; fill: none; stroke-width: 2.6; display: none; }
-  .course-card.selected .sq-check svg { display: block; }
-
-  .course-body { flex: 1; min-width: 0; }
-  .course-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-  .course-title { font-size: 13.5px; font-weight: 600; color: var(--ink); word-break: break-word; line-height: 1.4; }
-  .q-tag {
-    font-family: var(--mono); font-size: 11px; font-weight: 600;
-    padding: 2px 6px; border-radius: 4px; flex-shrink: 0;
-    background: var(--well); color: var(--ink-2);
-  }
-  .course-sub { font-size: 12px; color: var(--ink-2); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .course-foot { font-family: var(--mono); font-size: 11px; color: var(--ink-3); margin-top: 6px; }
-
-  .settlement-bar {
-    margin-top: auto;
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 12px 18px;
-    display: flex; align-items: center; justify-content: space-between; gap: 14px;
-    box-shadow: var(--shadow-sheet);
-  }
-
-  /* ── Step 2: Export Press Bench & A4 Specimen ───────────── */
-  .result-banner {
-    display: none; margin-bottom: 16px; padding: 13px 16px;
-    border-radius: 8px; border: 1px solid var(--line);
-    background: var(--paper); align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-  }
-  .result-banner.show { display: flex; }
-  .result-banner.ok { border-color: var(--jade-line); background: var(--jade-soft); }
-  .result-banner.err { border-color: var(--vermilion-line); background: var(--vermilion-soft); }
-  .result-title { font-size: 13px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 8px; }
-  .result-sub { font-size: 12px; color: var(--ink-2); margin-top: 2px; word-break: break-all; }
-
-  .studio-grid { display: grid; grid-template-columns: 1.06fr 0.94fr; gap: 20px; align-items: start; }
-  .panel {
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 22px; box-shadow: var(--shadow-sheet);
-  }
-  .panel-head {
-    display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
-    padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--line);
-  }
-  .panel-head h3 { font-size: 14px; font-weight: 600; }
-  .panel-head span { font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
-
-  .sec-label { font-size: 11.5px; font-weight: 600; color: var(--ink-2); margin-bottom: 8px; display: block; }
-  .brick-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 18px; }
-  .source-tabs {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px;
-    background: var(--well); padding: 3px; border-radius: 7px;
-    margin-bottom: 16px;
-  }
-  .source-tab {
-    border: none; background: transparent; border-radius: 5px; height: 30px;
-    font-size: 11.5px; font-weight: 500; color: var(--ink-2); cursor: pointer;
-    transition: all 0.14s; white-space: nowrap; padding: 0 4px;
-  }
-  .source-tab:hover { color: var(--ink); }
-  .source-tab.active {
-    background: var(--paper); color: var(--ink); font-weight: 600;
-    box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
-  }
-  .src-card {
-    background: var(--sheet-soft); border: 1px solid var(--line);
-    border-radius: 6px; padding: 14px; margin-bottom: 14px;
-    font-size: 12px; color: var(--ink-2); line-height: 1.65;
-  }
-  .src-card strong { display: block; color: var(--ink); font-size: 12.5px; margin-bottom: 4px; }
-  .brick {
-    position: relative;
-    border: 1px solid var(--line); background: var(--sheet-soft);
-    border-radius: 6px; padding: 11px 12px; text-align: left; cursor: pointer;
-    transition: border-color 0.14s, background 0.14s;
-  }
-  .brick:hover { border-color: var(--line-strong); }
-  .brick.active { border-color: var(--ink); background: var(--paper); }
-  .brick.active::after {
-    content: ""; position: absolute; top: 9px; right: 9px;
-    width: 6px; height: 6px; border-radius: 50%; background: var(--ink);
-  }
-  .brick strong { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink); padding-right: 10px; }
-  .brick span { display: block; font-size: 11px; color: var(--ink-3); margin-top: 3px; }
-
-  .seg-track {
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
-    background: var(--well); padding: 3px; border-radius: 7px;
-    margin-bottom: 18px;
-  }
-  .seg-btn {
-    border: none; background: transparent;
-    border-radius: 5px; height: 32px;
-    font-size: 12px; font-weight: 500; color: var(--ink-2);
-    cursor: pointer; transition: all 0.14s;
-  }
-  .seg-btn:hover { color: var(--ink); }
-  .seg-btn.active {
-    background: var(--paper); color: var(--ink); font-weight: 600;
-    box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
-  }
-
-  .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 16px; }
-  .select {
-    width: 100%; height: 36px; padding: 0 10px;
-    border-radius: 6px; border: 1px solid var(--line-strong);
-    background: var(--paper); font-size: 12.5px;
-  }
-
-  /* Custom Switch Rows */
-  .toggle-list { border-top: 1px solid var(--line); margin-bottom: 20px; }
-  .toggle-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 14px;
-    padding: 12px 2px; border-bottom: 1px solid var(--line); cursor: pointer;
-  }
-  .toggle-title { font-size: 12.5px; font-weight: 600; color: var(--ink); }
-  .toggle-desc { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; }
-  .switch { position: relative; width: 34px; height: 20px; flex-shrink: 0; }
-  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
-  .switch-track {
-    position: absolute; inset: 0; border-radius: 999px;
-    background: var(--well-hover); border: 1px solid var(--line-strong);
-    transition: background 0.16s, border-color 0.16s;
-  }
-  .switch-track::before {
-    content: ""; position: absolute; left: 2px; top: 2px;
-    width: 14px; height: 14px; border-radius: 50%;
-    background: var(--paper); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-    transition: transform 0.16s ease;
-  }
-  .switch input:checked + .switch-track { background: var(--btn-bg); border-color: var(--btn-bg); }
-  .switch input:checked + .switch-track::before { transform: translateX(14px); background: var(--btn-fg); }
-
-  /* Dotted Cutting Mat + A4 Crop-Marked Paper */
-  .cutting-mat {
-    background-color: var(--well);
-    background-image: radial-gradient(var(--line-strong) 1px, transparent 1px);
-    background-size: 14px 14px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    padding: 18px;
-  }
-  .a4-paper {
-    position: relative;
-    background: #ffffff; color: #141413;
-    padding: 22px 24px;
-    box-shadow: 0 6px 20px -8px rgba(20, 20, 19, 0.22);
-    font-size: 11.5px; line-height: 1.68;
-  }
-  .crop { position: absolute; width: 10px; height: 10px; pointer-events: none; }
-  .crop.tl { top: 6px; left: 6px; border-top: 1px solid #cbc7bd; border-left: 1px solid #cbc7bd; }
-  .crop.tr { top: 6px; right: 6px; border-top: 1px solid #cbc7bd; border-right: 1px solid #cbc7bd; }
-  .crop.bl { bottom: 6px; left: 6px; border-bottom: 1px solid #cbc7bd; border-left: 1px solid #cbc7bd; }
-  .crop.br { bottom: 6px; right: 6px; border-bottom: 1px solid #cbc7bd; border-right: 1px solid #cbc7bd; }
-
-  .a4-h2 {
-    font-size: 11.5px; font-weight: 600; color: #141413;
-    border-bottom: 1px solid #e2dfd7; padding-bottom: 5px; margin-bottom: 10px;
-    display: flex; justify-content: space-between;
-  }
-  .a4-qh { font-weight: 600; margin-bottom: 4px; font-size: 11.5px; }
-  .a4-qh span { font-family: var(--mono); font-weight: 400; color: #8a867e; font-size: 10px; }
-  .a4-opt { padding: 3px 8px; border-radius: 3px; margin: 3px 0; border-left: 2px solid transparent; }
-  .a4-opt.red { color: #c83e2b; font-weight: 600; background: #faf0ee; border-left-color: #c83e2b; }
-  .a4-ans { margin-top: 9px; padding-top: 7px; border-top: 1px dashed #e2dfd7; }
-  .a4-ans-tag {
-    display: inline-block; font-family: var(--mono); font-size: 10px; font-weight: 600;
-    padding: 1px 6px; border-radius: 3px;
-    background: #f4f3ef; border: 1px solid #e2dfd7; color: #141413;
-  }
-  .a4-ans-tag.red { background: #faf0ee; border-color: rgba(200, 62, 43, 0.3); color: #c83e2b; }
-
-  .meta-ledger { margin-top: 14px; border-top: 1px solid var(--line); }
-  .meta-row {
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 8px 0; border-bottom: 1px solid var(--line);
-    font-size: 12px;
-  }
-  .meta-row span { color: var(--ink-3); }
-  .meta-row strong { font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--ink); }
-
-  /* ── Archive & Logs Ledger Views ────────────────────────── */
-  .ledger-row {
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 14px 16px; margin-bottom: 8px;
-    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-  }
-  .ledger-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
-  .ledger-meta { font-family: var(--mono); font-size: 11px; color: var(--ink-3); margin-top: 4px; word-break: break-all; }
-  .status-tag {
-    font-family: var(--mono); font-size: 10.5px; font-weight: 600;
-    padding: 2px 7px; border-radius: 4px; border: 1px solid var(--line);
-    background: var(--sheet-soft); color: var(--ink-2);
-  }
-  .status-tag.success { background: var(--jade-soft); border-color: var(--jade-line); color: var(--jade); }
-  .status-tag.processing { background: var(--amber-soft); border-color: transparent; color: var(--amber); }
-  .status-tag.failed { background: var(--vermilion-soft); border-color: var(--vermilion-line); color: var(--vermilion); }
-
-  .log-console {
-    flex: 1; min-height: 0;
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 14px 16px;
-    font-family: var(--mono); font-size: 11.5px; line-height: 1.72;
-    overflow-y: auto;
-  }
-  #view-logs .container { height: 100%; }
-  .log-line { padding: 3px 0; border-bottom: 1px solid var(--line); display: flex; gap: 10px; }
-  .log-line:last-child { border-bottom: none; }
-  .log-ts { color: var(--ink-3); flex-shrink: 0; }
-  .log-id { color: var(--ink); font-weight: 600; flex-shrink: 0; }
-  .log-msg { color: var(--ink-2); word-break: break-word; }
-  .log-line.error .log-msg { color: var(--vermilion); }
-  .log-line.warn .log-msg { color: var(--amber); }
-
-  .empty-state {
-    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-    padding: 48px 20px; color: var(--ink-3); text-align: center;
-    border: 1px dashed var(--line-strong); border-radius: 8px; background: var(--paper);
-  }
-
-  /* ── Drawer & Modal & Toast ─────────────────────────────── */
-  .modal-mask {
-    display: none; position: fixed; inset: 0; z-index: 90;
-    background: rgba(20, 20, 19, 0.42); backdrop-filter: blur(3px);
-    align-items: center; justify-content: center; padding: 20px;
-  }
-  .modal-mask.show { display: flex; }
-  .modal {
-    width: 100%; max-width: 520px; max-height: 86vh; overflow-y: auto;
-    background: var(--paper); border: 1px solid var(--line);
-    border-radius: 8px; padding: 22px; box-shadow: var(--shadow-sheet);
-  }
-  .kernel-item {
-    border: 1px solid var(--line); background: var(--sheet-soft);
-    border-radius: 6px; padding: 11px 13px; margin-bottom: 8px;
-    cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  }
-  .kernel-item.active { border-color: var(--ink); background: var(--paper); }
-  .progress-track { height: 4px; border-radius: 2px; background: var(--well); overflow: hidden; margin-top: 8px; display: none; }
-  .progress-track.show { display: block; }
-  .progress-fill { height: 100%; width: 0%; background: var(--ink); transition: width 0.2s; }
-
-  .drawer-mask { display: none; position: fixed; inset: 0; z-index: 80; background: rgba(20, 20, 19, 0.26); }
-  .drawer-mask.show { display: block; }
-  .drawer {
-    position: fixed; top: 0; right: -400px; width: 380px; height: 100vh; z-index: 85;
-    background: var(--paper); border-left: 1px solid var(--line);
-    box-shadow: -12px 0 32px rgba(20, 20, 19, 0.14);
-    display: flex; flex-direction: column; padding: 18px;
-    transition: right 0.2s ease;
-  }
-  .drawer.show { right: 0; }
-
-  .toast {
-    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(14px);
-    background: var(--btn-bg); color: var(--btn-fg); padding: 8px 16px; border-radius: 6px;
-    font-size: 12px; font-weight: 500; opacity: 0; pointer-events: none;
-    transition: all 0.18s; z-index: 120; box-shadow: 0 8px 24px rgba(0,0,0,0.22);
-  }
-  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-
-  /* ── Responsive Tablet / Narrow Window (< 960px / <= 780px) ─ */
-  @media (max-width: 960px) {
-    .auth-grid { grid-template-columns: 1fr; max-width: 480px; gap: 18px; }
-    .auth-sheet { order: -1; }
-    .studio-grid { grid-template-columns: 1fr; }
-    .tool-dir-text { max-width: 84px; }
-  }
-
-  @media (max-width: 780px) {
-    .topbar { flex-wrap: wrap; padding: 6px 12px; gap: 6px; min-height: auto; }
-    .top-left, .top-right { width: 100%; justify-content: space-between; }
-    .top-left { border-bottom: 1px solid var(--line); padding-bottom: 4px; }
-    .vtick, .strip-meta { display: none; }
-    .brand { padding-right: 6px; }
-    .nav-tab { padding: 4px 8px; font-size: 12.5px; }
-    .win-controls { margin-right: -12px; align-self: center; border-left: none; }
-    .win-btn { width: 32px; height: 30px; border-radius: 5px; }
-    .index-strip { padding: 0 12px; height: 36px; min-height: 36px; }
-    .step-tabs { gap: 14px; width: 100%; justify-content: space-between; }
-    .scroll-body { padding: 16px 14px 24px; }
-    .brick-grid { grid-template-columns: 1fr; }
-    .filter-grid { grid-template-columns: 1fr; }
-    .course-grid { grid-template-columns: 1fr; }
-    .drawer { width: 100vw; right: -100vw; }
-    .activity-btn { max-width: 150px; }
-  }
-</style>
+<title>知卷 · AI 备考工坊</title>
+<link rel="icon" type="image/png" href="./assets/app_icon.png">
+<link rel="stylesheet" href="./styles.css">
+<script src="./app.js" defer></script>
 </head>
 <body>
-<div class="resize-edge resize-n" onmousedown="startResize(event,'n')"></div>
-<div class="resize-edge resize-s" onmousedown="startResize(event,'s')"></div>
-<div class="resize-edge resize-w" onmousedown="startResize(event,'w')"></div>
-<div class="resize-edge resize-e" onmousedown="startResize(event,'e')"></div>
-<div class="resize-edge resize-nw" onmousedown="startResize(event,'nw')"></div>
-<div class="resize-edge resize-ne" onmousedown="startResize(event,'ne')"></div>
-<div class="resize-edge resize-sw" onmousedown="startResize(event,'sw')"></div>
-<div class="resize-edge resize-se" onmousedown="startResize(event,'se')"></div>
+<div class="resize-edge resize-n" data-resize="n"></div>
+<div class="resize-edge resize-s" data-resize="s"></div>
+<div class="resize-edge resize-w" data-resize="w"></div>
+<div class="resize-edge resize-e" data-resize="e"></div>
+<div class="resize-edge resize-nw" data-resize="nw"></div>
+<div class="resize-edge resize-ne" data-resize="ne"></div>
+<div class="resize-edge resize-sw" data-resize="sw"></div>
+<div class="resize-edge resize-se" data-resize="se"></div>
 
-<div class="app">
-  <!-- Unified Precision Topbar (Frameless Integrated) -->
-  <header class="topbar" id="topbar">
-    <div class="top-left">
-      <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
-          <path d="M4 8V4h4M16 4h4v4M4 16v4h4M16 20h4v-4"/>
-          <line x1="12" y1="7" x2="12" y2="17"/>
-          <line x1="7" y1="12" x2="17" y2="12"/>
-        </svg>
-        <span class="brand-name">融智云考 · 印务台</span>
+<div class="app-frame">
+  <!-- Minimal Frameless Titlebar -->
+  <header class="titlebar" id="topbar">
+    <div class="tb-left">
+      <div class="tb-crumb">
+        <span class="tb-title" id="topbarTitle">首页概览</span>
+        <span class="mono tb-sub" id="topbarSub">工作台总览 · 题库抓取与 AI 考点融合</span>
       </div>
-      <span class="vtick"></span>
-      <nav class="top-nav" aria-label="主视图">
-        <button class="nav-tab active" data-view="workspace" onclick="switchView('workspace')">工作台</button>
-        <button class="nav-tab" data-view="history" onclick="switchView('history')">
-          归档库 <span class="tab-count" id="navTaskBadge" style="display:none">0</span>
-        </button>
-        <button class="nav-tab" data-view="logs" onclick="switchView('logs')">审校日志</button>
-      </nav>
     </div>
 
-    <div class="top-right">
+    <div class="tb-right">
       <div class="session-chip" id="sessionPill">
         <span class="dot"></span>
         <span class="mono" id="sessionLabel">已接入</span>
       </div>
-      <button class="btn btn-text" id="switchAccBtn" style="display:none;height:30px;font-size:12px;" onclick="signOut()">断开</button>
+      <button class="btn btn-text" id="switchAccBtn" style="display:none;height:28px;font-size:12px;" data-action="sign-out">断开</button>
 
-      <div class="tool-group">
-        <button class="tool-btn" onclick="chooseExportDir()" title="更改默认输出文件夹">
-          <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span class="tool-dir-text" id="exportDirLabel">Documents/CCTRExport</span>
-        </button>
-        <button class="tool-btn" style="padding:0 8px;" onclick="bridge && bridge.openExportDir()" title="打开输出文件夹">
-          <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-        </button>
-      </div>
-
-      <button class="tool-btn" style="border:1px solid var(--line);border-radius:6px;background:var(--sheet-soft);" onclick="openKernelModal()" title="配置 PDF 与图片渲染引擎">
-        <span class="dot" id="kernelDockDot" style="color:var(--jade)"></span>
-        <span class="mono" style="font-size:11.5px;" id="kernelDockLabel">检测中</span>
-      </button>
-
-      <button class="activity-btn" id="activityPill" onclick="toggleDrawer(true)">
+      <button class="activity-btn" id="activityPill" data-action="open-drawer">
         <span class="dot" id="activityDot" style="color:var(--ink-3)"></span>
         <span class="activity-label" id="activityLabel">空闲</span>
       </button>
 
-      <button class="icon-btn" onclick="toggleTheme()" id="themeBtn" title="切换浅色/深色主题" aria-label="切换主题">
+      <button class="icon-btn" id="themeBtn" data-action="toggle-theme" title="切换浅色 / 深色主题" aria-label="切换主题">
         <svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
       </button>
 
       <div class="win-controls">
-        <button class="win-btn" onclick="bridge && bridge.windowMinimize()" title="最小化" aria-label="最小化">
+        <button class="win-btn" data-action="win-min" title="最小化" aria-label="最小化">
           <svg viewBox="0 0 16 16"><line x1="3" y1="8" x2="13" y2="8"/></svg>
         </button>
-        <button class="win-btn" id="maxBtn" onclick="bridge && bridge.windowToggleMaximize()" title="最大化" aria-label="最大化">
+        <button class="win-btn" id="maxBtn" data-action="win-max" title="最大化" aria-label="最大化">
           <svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="0.8"/></svg>
         </button>
-        <button class="win-btn win-close" onclick="bridge && bridge.windowClose()" title="关闭" aria-label="关闭">
+        <button class="win-btn win-close" data-action="win-close" title="关闭" aria-label="关闭">
           <svg viewBox="0 0 16 16"><line x1="3.5" y1="3.5" x2="12.5" y2="12.5"/><line x1="12.5" y1="3.5" x2="3.5" y2="12.5"/></svg>
         </button>
       </div>
     </div>
   </header>
 
-  <!-- Main Stage -->
-  <main class="stage">
-    <!-- View 1: Workspace -->
-    <section class="view active" id="view-workspace">
-      <div class="index-strip">
-        <div class="step-tabs">
-          <button class="step-tab active" id="stepChip0" onclick="tryGoStep(0)">
-            <span class="idx">01</span> 身份接入
-          </button>
-          <button class="step-tab" id="stepChip1" onclick="tryGoStep(1)" disabled>
-            <span class="idx">02</span> 课程遴选
-          </button>
-          <button class="step-tab" id="stepChip2" onclick="tryGoStep(2)" disabled>
-            <span class="idx">03</span> 版式付印
-          </button>
-        </div>
-        <div class="strip-meta">
-          <span>A4 · 18mm</span>
-          <span>/</span>
-          <span>10.5pt · Wiris 0.86×</span>
+  <div class="app-body">
+    <!-- Persistent Left Sidebar -->
+    <aside class="sidebar">
+      <div class="sb-brand">
+        <img class="brand-mark-img" src="./assets/app_icon.png" alt="知卷">
+        <div class="sb-brand-text">
+          <div class="sb-brand-title">知卷 · AI 备考工坊</div>
+          <div class="sb-brand-sub" id="appVersionTag">ZHIJUAN STUDIO · V5.5.0</div>
         </div>
       </div>
 
-      <div class="scroll-body">
-        <!-- Step 0: Quick Desk & Auth -->
-        <div class="auth-wrap" id="paneStep0">
-          <div class="auth-grid">
-            <div class="auth-desk">
-              <div class="desk-card">
-                <div class="desk-head">
-                  <h3>常用账号（一键填入）</h3>
-                  <span class="mono" style="font-size:10.5px;color:var(--ink-3);">LOCAL ONLY · 不存密码</span>
-                </div>
-                <div id="savedAccountsBox">
-                  <div class="quick-empty">成功登录后自动记住学校代码与学号，下次点击即可填入。</div>
+      <div class="sb-section-lbl">WORKSPACE</div>
+      <nav class="sb-nav" aria-label="主导航">
+        <button class="nav-item active" data-view="home">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+            <span>首页概览</span>
+          </span>
+        </button>
+        <button class="nav-item" data-view="workspace">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
+            <span>题库与制版</span>
+          </span>
+        </button>
+        <button class="nav-item" data-view="plugins">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            <span>AI 智能复习</span>
+          </span>
+          <span class="nav-pill pro">AI</span>
+        </button>
+        <button class="nav-item" data-view="history">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span>我的文件</span>
+          </span>
+          <span class="nav-pill" id="navTaskBadge" style="display:none">0</span>
+        </button>
+      </nav>
+
+      <div class="sb-spacer"></div>
+
+      <div class="sb-section-lbl">ENVIRONMENT</div>
+      <div class="sb-dock">
+        <button class="dock-btn" data-action="choose-dir" title="更改默认导出保存目录">
+          <span class="dock-btn-l">
+            <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span class="dock-label dock-ellipsis mono" id="exportDirLabel" style="font-size:11px;">Documents/CCTRExport</span>
+          </span>
+          <span class="dock-label" style="font-size:10.5px;color:var(--ink-3);" data-action="open-export-dir" title="在资源管理器中打开">打开</span>
+        </button>
+
+        <button class="dock-btn" data-action="open-kernel-modal" title="配置 PDF 与图片渲染内核">
+          <span class="dock-btn-l">
+            <span class="dot" id="kernelDockDot" style="color:var(--jade)"></span>
+            <span class="dock-label dock-ellipsis mono" id="kernelDockLabel" style="font-size:11px;">检测内核中</span>
+          </span>
+          <span class="dock-label" style="font-size:10.5px;color:var(--ink-3);">切换</span>
+        </button>
+
+        <button class="nav-item" data-view="logs" style="padding:7px 10px;font-size:12px;">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            <span>运行诊断与日志</span>
+          </span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Stage -->
+    <main class="stage">
+      <!-- View 0: Commercial Dashboard Home -->
+      <section class="view active" id="view-home" data-drop-zone="auto">
+        <div class="scroll-body">
+          <div class="dash-wrap">
+            <div class="hero-banner">
+              <div class="hero-lead">
+                <img class="hero-brand-icon" src="./assets/app_icon.png" alt="">
+                <div>
+                  <h1>知卷 · 全平台题库与 AI 备考工坊</h1>
+                  <p>从网课抓题到考前智能复习一步到位：支持多平台作业导出、内置离线 AI 直接识板书讲难点与出变式练手题，也可一键联动千问 / 豆包生成完整讲义。</p>
                 </div>
               </div>
-
-              <div class="desk-card">
-                <div class="desk-head">
-                  <h3>最近成稿（免登录快捷打开）</h3>
-                  <div class="desk-links">
-                    <button class="desk-link" onclick="bridge && bridge.openExportDir()">打开目录</button>
-                    <button class="desk-link" onclick="switchView('history')">全部归档</button>
-                  </div>
+              <div class="hero-stats">
+                <div class="stat-box">
+                  <div class="stat-val" id="homeTaskCount">0</div>
+                  <div class="stat-lbl">已生成文件</div>
                 </div>
-                <div id="quickExportsBox">
-                  <div class="quick-empty">暂无最近导出文件。</div>
+                <div class="stat-box">
+                  <div class="stat-val" id="homeOcrState">检测中</div>
+                  <div class="stat-lbl">离线识图引擎</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-val" id="homeAiTopicStat">0 考点</div>
+                  <div class="stat-lbl">AI 复习图谱</div>
                 </div>
               </div>
             </div>
 
-            <div class="auth-sheet">
-              <div class="sheet-head">
-                <h2 id="authSheetTitle">连接题库来源</h2>
-                <span>MULTI SOURCE</span>
-              </div>
+            <div class="launch-grid">
+              <button type="button" class="launch-card" data-view-jump="workspace" data-step-jump="0">
+                <span class="launch-tag">第一步 · 获取题库</span>
+                <strong>多平台抓题 & 排版打印</strong>
+                <span>连接融智云考、学习通、雨课堂、智慧树，导出排版精美、不跨页断题的 A4 PDF 或 Excel/Anki。</span>
+              </button>
+              <button type="button" class="launch-card" data-view-jump="plugins">
+                <span class="launch-tag">第二步 · AI 智能复习</span>
+                <strong>内置 AI 考点重构 + 讲题老师</strong>
+                <span>不用配环境、不用 API Key：内置离线 AI 识板书、大白话讲透每道错题，还能针对薄弱考点出变式题。</span>
+              </button>
+              <button type="button" class="launch-card" data-view-jump="history">
+                <span class="launch-tag">第三步 · 随时查阅</span>
+                <strong>管理我的导出讲义与题库</strong>
+                <span>按课程或格式一键查找 PDF、Word、交互刷题网页与专题压缩包，随时继续用 AI 整理。</span>
+              </button>
+            </div>
 
-              <div class="source-tabs" role="tablist">
-                <button type="button" class="source-tab active" data-src="cctr" onclick="selectSourceTab('cctr')">融智云考</button>
-                <button type="button" class="source-tab" data-src="chaoxing" onclick="selectSourceTab('chaoxing')">超星学习通</button>
-                <button type="button" class="source-tab" data-src="yuketang" onclick="selectSourceTab('yuketang')">雨课堂</button>
-                <button type="button" class="source-tab" data-src="local" onclick="selectSourceTab('local')">本地导入</button>
-              </div>
-
-              <div id="srcPaneCctr">
-                <div class="field">
-                  <label for="schoolInput">学校代码</label>
-                  <input class="input" id="schoolInput" placeholder="例如 u101441" autocomplete="organization">
-                </div>
-                <div class="field">
-                  <label for="userInput">学号 / 账号</label>
-                  <input class="input" id="userInput" placeholder="输入学号或登录账号" autocomplete="username">
-                </div>
-                <div class="field">
-                  <label for="passInput">密码</label>
-                  <div class="input-wrap">
-                    <input class="input" id="passInput" type="password" placeholder="输入登录密码" style="padding-right:34px" autocomplete="current-password">
-                    <button type="button" class="eye-btn" onclick="togglePassword()" aria-label="显示或隐藏密码">
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                    </button>
+            <div class="dash-grid">
+              <div class="desk-card">
+                <div class="desk-head">
+                  <h3>最近完成成品</h3>
+                  <div style="display:flex;gap:10px;">
+                    <button type="button" class="desk-link" data-action="open-export-dir">打开输出目录</button>
+                    <button type="button" class="desk-link" data-view-jump="history">全部归档 →</button>
                   </div>
                 </div>
-                <div class="field" style="margin-bottom:20px;">
-                  <label for="captchaInput">
-                    <span>图形验证码</span>
-                    <span class="ocr-note wait" id="ocrStatusTag">等待加载…</span>
-                  </label>
-                  <div class="captcha-box">
-                    <input class="captcha-input" id="captchaInput" placeholder="自动识别或手动输入">
-                    <div class="captcha-img-cell" onclick="refreshCaptcha()" title="点击刷新验证码并重新识别">
-                      <img id="captchaImg" alt="图形验证码">
-                      <span id="captchaPlaceholder" class="mono" style="font-size:10.5px;color:#6e6b65;">加载中</span>
+                <div id="homeRecentExports"><div class="quick-empty">暂无最近导出成稿。</div></div>
+              </div>
+
+              <div class="desk-card">
+                <div class="desk-head">
+                  <h3>常用账号 & 快捷拖放</h3>
+                  <span class="mono" style="font-size:10px;color:var(--ink-3);">不存密码</span>
+                </div>
+                <div id="homeSavedAccounts" style="margin-bottom:14px;"><div class="quick-empty">成功登录后自动记住学校代码与学号。</div></div>
+                <div class="dropzone-hero" style="padding:14px 12px;" data-action="home-quick-drop">
+                  <strong>📥 拖入任意题库 / 课堂笔记或板书照片</strong>
+                  <span>自动识别归类并进入处理视图</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 1: Workspace (Exam Fetch & Typesetting) -->
+      <section class="view" id="view-workspace">
+        <div class="index-strip">
+          <div class="step-tabs">
+            <button class="step-tab active" id="stepChip0" data-try-step="0"><span class="idx">01</span> 接入来源</button>
+            <button class="step-tab" id="stepChip1" data-try-step="1" disabled><span class="idx">02</span> 课程遴选</button>
+            <button class="step-tab" id="stepChip2" data-try-step="2" disabled><span class="idx">03</span> 版式付印</button>
+          </div>
+          <div class="strip-meta">
+            <span>A4 · 18mm</span><span>/</span><span>10.5pt · Wiris 0.86×</span>
+          </div>
+        </div>
+
+        <div class="scroll-body">
+          <!-- Step 0 -->
+          <div class="auth-wrap" id="paneStep0">
+            <div class="auth-grid">
+              <div class="auth-desk">
+                <div class="desk-card">
+                  <div class="desk-head">
+                    <h3>常用账号（一键填入）</h3>
+                    <span class="mono" style="font-size:10.5px;color:var(--ink-3);">LOCAL ONLY · 不存密码</span>
+                  </div>
+                  <div id="savedAccountsBox"><div class="quick-empty">成功登录后自动记住学校代码与学号，下次点击即可填入。</div></div>
+                </div>
+                <div class="desk-card">
+                  <div class="desk-head">
+                    <h3>最近成稿（免登录快捷打开）</h3>
+                    <div style="display:flex;gap:10px;">
+                      <button type="button" class="desk-link" data-action="open-export-dir">打开目录</button>
+                      <button type="button" class="desk-link" data-view-jump="history">全部归档</button>
+                    </div>
+                  </div>
+                  <div id="quickExportsBox"><div class="quick-empty">暂无最近导出成稿。</div></div>
+                </div>
+              </div>
+
+              <div class="auth-sheet">
+                <div class="sheet-head">
+                  <h2 id="authSheetTitle">连接题库来源</h2>
+                  <span>MULTI SOURCE</span>
+                </div>
+                <div class="source-tabs" role="tablist">
+                  <button type="button" class="source-tab active" data-src="cctr">融智云考</button>
+                  <button type="button" class="source-tab" data-src="chaoxing">超星学习通</button>
+                  <button type="button" class="source-tab" data-src="yuketang">雨课堂</button>
+                  <button type="button" class="source-tab" data-src="local">本地导入</button>
+                </div>
+
+                <div id="srcPaneCctr">
+                  <div class="field">
+                    <label for="schoolInput">学校代码</label>
+                    <input class="input" id="schoolInput" placeholder="例如 u101441" autocomplete="organization">
+                  </div>
+                  <div class="field">
+                    <label for="userInput">学号 / 账号</label>
+                    <input class="input" id="userInput" placeholder="输入学号或登录账号" autocomplete="username">
+                  </div>
+                  <div class="field">
+                    <label for="passInput">密码</label>
+                    <div class="input-wrap">
+                      <input class="input" id="passInput" type="password" placeholder="输入登录密码" style="padding-right:34px" autocomplete="current-password">
+                      <button type="button" class="eye-btn" data-action="toggle-password" aria-label="显示或隐藏密码">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="field" style="margin-bottom:18px;">
+                    <label for="captchaInput">
+                      <span>图形验证码</span>
+                      <span class="ocr-note wait" id="ocrStatusTag">等待加载…</span>
+                    </label>
+                    <div class="captcha-box">
+                      <input class="captcha-input" id="captchaInput" placeholder="自动识别或手动输入">
+                      <div class="captcha-img-cell" data-action="refresh-captcha" title="点击刷新验证码并重新识别">
+                        <img id="captchaImg" alt="图形验证码">
+                        <span id="captchaPlaceholder" class="mono" style="font-size:10.5px;color:#6e6b65;">加载中</span>
+                      </div>
+                    </div>
+                  </div>
+                  <button class="btn btn-carbon" id="loginBtn" style="width:100%;height:39px;" data-action="submit-login">连接并载入题库</button>
+                  <div class="err-strip" id="loginErr"></div>
+                </div>
+
+                <div id="srcPaneChaoxing" style="display:none;">
+                  <div class="src-card">
+                    <strong>内置浏览器登录 & 多平台作业/测验捕获</strong>
+                    支持超星学习通（自动还原混淆汉字）、智慧树（知到）、中国大学 MOOC 在内的小窗口正常登录/统一身份认证；进入具体作业、考试或章节测验详情页后，点击顶部「提取本页题目」即可一键入库。
+                  </div>
+                  <div style="display:grid;grid-template-columns:1fr;gap:8px;">
+                    <button class="btn btn-carbon" style="width:100%;height:39px;" data-open-platform="chaoxing">打开超星学习通捕获窗口 →</button>
+                    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                      <button class="btn btn-outline" style="height:34px;font-size:12px;" data-open-platform="zhihuishu">智慧树（知到）捕获</button>
+                      <button class="btn btn-outline" style="height:34px;font-size:12px;" data-open-platform="icourse163">中国大学 MOOC 捕获</button>
                     </div>
                   </div>
                 </div>
 
-                <button class="btn btn-carbon" id="loginBtn" style="width:100%;height:40px;font-size:13px;" onclick="submitLogin()">
-                  连接并载入题库
-                </button>
-                <div class="err-strip" id="loginErr"></div>
+                <div id="srcPaneYuketang" style="display:none;">
+                  <div class="src-card">
+                    <strong>微信扫码登录 & 接口/动态字体还原</strong>
+                    请选择所在高校使用的雨课堂平台分支：
+                  </div>
+                  <div class="field" style="margin-bottom:14px;">
+                    <label for="yktEditionSel">雨课堂平台分支</label>
+                    <select class="select" id="yktEditionSel">
+                      <option value="yuketang">雨课堂（标准版 · www.yuketang.cn）</option>
+                      <option value="yuketang_cj">长江雨课堂（changjiang.yuketang.cn）</option>
+                      <option value="yuketang_ht">荷塘雨课堂（hetang.yuketang.cn）</option>
+                      <option value="yuketang_hh">黄河雨课堂（huanghe.yuketang.cn）</option>
+                    </select>
+                  </div>
+                  <button class="btn btn-carbon" style="width:100%;height:39px;" data-action="open-yuketang">打开雨课堂微信扫码登录 →</button>
+                </div>
+
+                <div id="srcPaneLocal" data-drop-zone="workspace" style="display:none;">
+                  <div class="dropzone-hero" style="margin-bottom:12px;" data-action="import-local-files">
+                    <strong>拖拽题库文件到这里，或点击浏览导入</strong>
+                    <span>支持 <b>Excel (.xlsx)</b>、<b>Word (.docx)</b>、<b>TXT / Markdown</b>、<b>JSON</b>、<b>CSV / Anki (.tsv)</b></span>
+                  </div>
+                  <button class="btn btn-carbon" style="width:100%;height:39px;" data-action="import-local-files">选择本地题库文件并载入 →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Step 1 -->
+          <div class="container" id="paneStep1" style="display:none;">
+            <div class="toolbar">
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="input" id="courseSearch" placeholder="按课程名称、练习名称或教师筛选…">
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button class="btn btn-outline" data-open-platform="chaoxing">+ 网页补抓</button>
+                <button class="btn btn-outline" data-action="import-local-files">+ 导入文件</button>
+                <button class="btn btn-outline" data-action="select-all-practices">全选当前</button>
+                <button class="btn btn-outline" data-action="clear-all-practices">清空</button>
+                <button class="btn btn-text" data-action="refresh-practices">刷新</button>
+              </div>
+            </div>
+            <div class="course-grid" id="practiceGrid"></div>
+            <div class="settlement-bar">
+              <div class="mono" style="font-size:12px;color:var(--ink-2);" id="selectedSummary">请选择至少一项课程练习</div>
+              <button class="btn btn-carbon" id="toStep2Btn" disabled data-step-jump="2">进入版式与付印设置 →</button>
+            </div>
+          </div>
+
+          <!-- Step 2 -->
+          <div class="container" id="paneStep2" style="display:none;">
+            <div class="result-banner" id="resultBanner">
+              <div style="min-width:0;flex:1;">
+                <div class="result-title" id="resultTitle">正在准备导出…</div>
+                <div class="result-sub" id="resultSub">导出完成后保留当前课程选择，可直接切换格式再次生成。</div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;" id="resultActions"></div>
+            </div>
+
+            <div class="studio-grid">
+              <div class="panel">
+                <div class="panel-head">
+                  <h3>付印参数与范围</h3>
+                  <span id="studioScopeBadge">0 项练习</span>
+                </div>
+                <span class="sec-label">交付载体（排版印刷 & 刷题软件互转）</span>
+                <div class="brick-grid">
+                  <button class="brick active" data-fmt="pdf"><strong>A4 合并 PDF</strong><span>全量连续合集</span></button>
+                  <button class="brick" data-fmt="zip"><strong>分类归档 ZIP</strong><span>分卷与校验清单</span></button>
+                  <button class="brick" data-fmt="img"><strong>逐题 PNG 图包</strong><span>高清切片归档</span></button>
+                  <button class="brick" data-fmt="xlsx"><strong>刷题 Excel (.xlsx)</strong><span>考试宝 / 磨题帮</span></button>
+                  <button class="brick" data-fmt="anki"><strong>Anki 记忆卡 (.tsv)</strong><span>直接导入卡片</span></button>
+                  <button class="brick" data-fmt="md"><strong>Markdown (.md)</strong><span>Notion / Obsidian</span></button>
+                  <button class="brick" data-fmt="json"><strong>标准 JSON (.json)</strong><span>结构化无损归档</span></button>
+                </div>
+
+                <span class="sec-label">答案批注版式</span>
+                <div class="seg-track">
+                  <button class="seg-btn active" data-var="withAnswersRed">朱批红标</button>
+                  <button class="seg-btn" data-var="withAnswersPlain">墨字附答</button>
+                  <button class="seg-btn" data-var="withoutAnswers">空白试卷</button>
+                </div>
+
+                <div id="singleFiltersWrap" style="display:none;">
+                  <div class="filter-grid">
+                    <div>
+                      <label class="sec-label" for="chapterSel">章节筛选</label>
+                      <select class="select" id="chapterSel"><option value="">全部章节</option></select>
+                    </div>
+                    <div>
+                      <label class="sec-label" for="qtypeSel">题型筛选</label>
+                      <select class="select" id="qtypeSel"><option value="">全部题型</option></select>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">智能防隔页分页</div>
+                      <div class="toggle-desc">小题整题不跨页拆散；超长单题页内接续后下题另起一页</div>
+                    </div>
+                    <span class="switch">
+                      <input type="checkbox" id="smartPagination" checked>
+                      <span class="switch-track"></span>
+                    </span>
+                  </label>
+                  <label class="toggle-row">
+                    <div>
+                      <div class="toggle-title">仅导出已练习题目</div>
+                      <div class="toggle-desc">关闭时同步拉取未练与已练全部题目并核对总数</div>
+                    </div>
+                    <span class="switch">
+                      <input type="checkbox" id="practicedOnly">
+                      <span class="switch-track"></span>
+                    </span>
+                  </label>
+                </div>
+
+                <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;">
+                  <button class="btn btn-outline" data-step-jump="1">返回重选</button>
+                  <button class="btn btn-carbon" style="min-width:176px;height:38px;" id="exportBtn" data-action="submit-export">开始生成并校验文档</button>
+                </div>
               </div>
 
-              <div id="srcPaneChaoxing" style="display:none;">
-                <div class="src-card">
-                  <strong>内置浏览器登录 & font-cxsecret 字体自动解密</strong>
-                  支持学习通账号密码、手机扫码或高校统一身份认证（SSO）正常登录，进入「章节测验 / 作业查看 / 试卷详情」后点击顶部「提取本页题目」，端侧 OCR 将自动还原加密乱码汉字并保留插图。
+              <div class="panel">
+                <div class="panel-head">
+                  <h3>A4 实样校对台</h3>
+                  <span style="color:var(--jade);">10.5PT UNIFORM</span>
                 </div>
-                <button class="btn btn-carbon" style="width:100%;height:40px;font-size:13px;" onclick="openPlatformBrowser('chaoxing')">
-                  打开超星学习通捕获窗口 →
+                <div class="cutting-mat">
+                  <div class="a4-paper">
+                    <span class="crop tl"></span><span class="crop tr"></span><span class="crop bl"></span><span class="crop br"></span>
+                    <div class="a4-h2"><span>示例讲义 · 导论与计算</span><span class="mono" style="font-size:10px;color:#8a867e;">210×297 mm</span></div>
+                    <div class="a4-qh">第 1 题 <span>(2683548)</span></div>
+                    <div>某系统矢量场公式 <em>E</em> 与正文保持严格统一的 10.5pt 视觉比例：</div>
+                    <div class="a4-opt" id="prevOptA">A. 忽略公式缩放直接拼接</div>
+                    <div class="a4-opt red" id="prevOptB">B. 剥离杂乱样式并等比校准 Wiris 公式</div>
+                    <div class="a4-ans" id="prevAnswerBlock">
+                      <span class="a4-ans-tag red" id="prevAnsTag">答案 · B</span>
+                      <div style="margin-top:4px;color:#57544e;">附对齐解析，导出前已预内联图片并校验零溢出。</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="meta-ledger">
+                  <div class="meta-row"><span>版面规范</span><strong>ISO A4 · 四周 18 mm 留白</strong></div>
+                  <div class="meta-row"><span>分页规则</span><strong id="studioPagSpec">已开启 · 小题整题不跨页</strong></div>
+                  <div class="meta-row"><span>输出目录</span><strong id="studioOutDir" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Documents/CCTRExport</strong></div>
+                  <div class="meta-row"><span>归档约束</span><strong>直接输出成品，零空子目录</strong></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 2: AI Knowledge Studio -->
+      <section class="view" id="view-plugins" data-drop-zone="auto">
+        <div class="scroll-body">
+          <div class="ai-flow">
+            <!-- Step 1 -->
+            <div class="ai-card" data-drop-zone="auto">
+              <div class="ai-card-head">
+                <h3><span class="step-pill">1</span> 拖入题库与课堂资料（自动识别分流）</h3>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                  <span class="imp-badge" id="aiQCountBadge">0 题</span>
+                  <span class="imp-badge" id="aiNoteCountBadge">0 份资料</span>
+                  <button type="button" class="btn btn-text" style="height:26px;font-size:11.5px;" data-action="clear-ai-ws">清空工作区</button>
+                </div>
+              </div>
+
+              <div class="dropzone-hero" id="aiDropZone" data-drop-zone="auto" data-action="import-ai-any">
+                <strong>📥 把题库 (.xlsx/.docx/.json) 或课堂笔记、PPT、PDF、板书照片直接拖入或点击此处</strong>
+                <span>支持多文件或整目录拖入，自动分流「题库」「笔记/板书」与「知识图谱.json」 · 也可按 <b>Ctrl+V</b> 直接粘贴板书截图</span>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;">
+                <button type="button" class="btn btn-carbon" style="height:33px;font-size:12px;" data-action="load-latest-snapshot">一键载入最近导出题库</button>
+                <select class="select" id="aiTaskPickSel" style="width:auto;min-width:185px;max-width:260px;height:33px;font-size:12px;"><option value="">切换历史导出任务…</option></select>
+                <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="sync-practices-to-ai">同步工作台所选</button>
+                <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="import-ai-qfiles">导入题库 / 图谱</button>
+                <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="import-ai-notefiles">导入笔记 / 板书</button>
+                <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="toggle-manual-note">+ 粘贴文字笔记</button>
+              </div>
+
+              <div id="aiQSourceInfo" style="font-size:12px;color:var(--ink-2);margin-top:9px;padding:7px 10px;border-radius:6px;background:var(--sheet-soft);border:1px solid var(--line);">
+                尚未加载题库：可直接拖入题库文件，或点击上方「一键载入最近导出题库」。
+              </div>
+
+              <div id="aiPreprocessBar" class="ai-preprocess-bar" style="display:none;">
+                <div class="ai-preprocess-main">
+                  <strong class="ai-preprocess-title">✓ 材料智能预处理已就绪</strong>
+                  <span id="aiPreprocessSummary" class="mono"></span>
+                  <div id="aiPreprocessTags" class="ai-preprocess-tags"></div>
+                </div>
+                <button type="button" class="btn btn-outline" style="height:28px;padding:0 10px;font-size:11.5px;flex-shrink:0;" data-action="preprocess-ai">重新预处理</button>
+              </div>
+
+              <div id="manualNoteWrap" style="display:none;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--sheet-soft);">
+                <input class="input" id="manualNoteTitle" placeholder="笔记标题（如：第3章板书笔记）" style="height:32px;margin-bottom:6px;font-size:12px;">
+                <textarea class="ai-textarea" id="manualNoteBody" rows="3" placeholder="粘贴课堂笔记、老师划的重点或公式总结…"></textarea>
+                <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
+                  <button type="button" class="btn btn-text" style="height:28px;font-size:11.5px;" data-action="cancel-manual-note">取消</button>
+                  <button type="button" class="btn btn-carbon" style="height:28px;font-size:11.5px;" data-action="submit-manual-note">保存笔记</button>
+                </div>
+              </div>
+
+              <div id="aiNotesList" class="ai-notes-strip"></div>
+            </div>
+
+            <!-- Step 2 -->
+            <div class="ai-card">
+              <div class="ai-card-head">
+                <h3><span class="step-pill">2</span> 选择 AI 引擎（内置离线 AI 或一键联动千问/豆包）</h3>
+                <span class="mono" style="font-size:11px;color:var(--jade);" id="aiConnStatus">READY</span>
+              </div>
+
+              <div class="ai-scenario-row">
+                <span class="ai-scenario-lbl">想要 AI 怎么帮你整理（免打字直选）：</span>
+                <div class="ai-scenario-pills" id="aiScenarioPills">
+                  <button type="button" class="sc-pill active" data-scenario="standard">🎯 考点精讲 + 真题</button>
+                  <button type="button" class="sc-pill" data-scenario="sprint">🔥 考前急救冲刺</button>
+                  <button type="button" class="sc-pill" data-scenario="formula">🧮 公式计算通解</button>
+                  <button type="button" class="sc-pill" data-scenario="feynman">🧠 大白话讲透</button>
+                </div>
+              </div>
+
+              <div class="ai-mode-grid">
+                <button type="button" class="ai-mode-card active" data-mode="builtin">
+                  <strong>✨ 内置 AI（免 Key）</strong>
+                  <span>软件自带本地模型，离线识板书、讲题、出变式题，闲置自动休眠零占内存</span>
+                </button>
+                <button type="button" class="ai-mode-card" data-mode="web">
+                  <strong>🤝 千问 / 豆包网页直达</strong>
+                  <span>一键复制或自动填满网页输入框，不占本地算力</span>
+                </button>
+                <button type="button" class="ai-mode-card" data-mode="offline">
+                  <strong>⚡ 秒速本地归类</strong>
+                  <span>毫秒级章节 + 笔记语义聚类，零等待出讲义</span>
+                </button>
+                <button type="button" class="ai-mode-card" data-mode="cli">
+                  <strong>🖥️ 本机 CLI / Ollama</strong>
+                  <span>联动已安装的本机大模型服务或智能体工具</span>
+                </button>
+                <button type="button" class="ai-mode-card" data-mode="api">
+                  <strong>🔑 云端多模态 API</strong>
+                  <span>填 API Key 极速批量识图精排</span>
                 </button>
               </div>
 
-              <div id="srcPaneYuketang" style="display:none;">
-                <div class="src-card">
-                  <strong>微信扫码登录 & 接口/加密字体自动还原</strong>
-                  内置拦截雨课堂作业详情数据并兼容动态混淆字体；请选择你所在学校使用的雨课堂版本：
+              <div class="ai-mode-pane" id="aiModePaneBuiltin">
+                <div class="builtin-hero">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="builtin-status-pill" id="builtinStatusPill">检测本地 AI 状态…</span>
+                    <span class="mono" id="builtinHwBadge" style="font-size:11px;color:var(--ink-2);"></span>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-outline" style="height:28px;padding:0 10px;font-size:11.5px;" data-action="import-custom-gguf">+ 导入已有 .gguf</button>
+                    <button type="button" class="btn btn-outline" id="stopBuiltinBtn" style="display:none;height:28px;padding:0 10px;font-size:11.5px;color:var(--vermilion);" data-action="stop-builtin-ai">释放内存休眠</button>
+                  </div>
                 </div>
-                <div class="field" style="margin-bottom:16px;">
-                  <label for="yktEditionSel">选择雨课堂平台分支</label>
-                  <select class="select" id="yktEditionSel">
-                    <option value="yuketang">雨课堂（标准版 · www.yuketang.cn）</option>
-                    <option value="yuketang_cj">长江雨课堂（changjiang.yuketang.cn）</option>
-                    <option value="yuketang_ht">荷塘雨课堂（hetang.yuketang.cn）</option>
-                    <option value="yuketang_hh">黄河雨课堂（huanghe.yuketang.cn）</option>
+
+                <div class="ai-model-grid" id="aiModelCards"></div>
+
+                <div id="builtinDlWrap" style="display:none;margin-bottom:10px;">
+                  <div class="progress-track show"><div class="progress-fill" id="builtinDlFill"></div></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:5px;">
+                    <span class="mono" id="builtinDlMsg" style="font-size:11.5px;color:var(--ink-2);">准备下载…</span>
+                    <button type="button" class="btn btn-outline" style="height:26px;padding:0 9px;font-size:11px;" data-action="cancel-builtin-dl">暂停取消</button>
+                  </div>
+                </div>
+
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <span style="font-size:12px;color:var(--ink-2);">按需唤醒加速，超过 5 分钟未操作自动退出释放全部内存；生成后还可在下方点「AI 讲透」或「出变式题」。</span>
+                  <button type="button" class="btn btn-carbon" id="builtinActionBtn" data-action="run-builtin-or-download" style="min-width:210px;height:38px;">✨ 一键开启内置 AI →</button>
+                </div>
+              </div>
+
+              <div class="ai-mode-pane" id="aiModePaneWeb" style="display:none;">
+                <div class="ai-launch-strip">
+                  <div class="ai-launch-head">
+                    <strong>⚡ 方式 1：一键复制全套整理话术并打开电脑浏览器（用你已登录的千问 / 豆包，进去按 Ctrl+V → 回车即可）</strong>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <button type="button" class="btn btn-carbon" style="height:36px;font-size:12.5px;" data-ext-ai="qianwen">📋 复制并去通义千问 ↗</button>
+                    <button type="button" class="btn btn-carbon" style="height:36px;font-size:12.5px;background:var(--jade);" data-ext-ai="doubao">📋 复制并去豆包 ↗</button>
+                    <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-ext-ai="yuanbao">📋 复制并去腾讯元宝 ↗</button>
+                    <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-ext-ai="kimi">📋 复制并去 Kimi ↗</button>
+                    <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-action="copy-ai-prompt">📄 仅一键复制整套话术</button>
+                  </div>
+                  <div id="aiCopyResultBar" class="ai-copy-result" style="display:none;"></div>
+                </div>
+
+                <div class="ai-autofill-hint">
+                  <strong>✨ 方式 2（软件内置窗）：</strong>
+                  点击下方内置工作台 → 自动填满提示词与板书附件并聚焦输入框，<b>您只需按 Enter 回车发送</b>，生成后点右上角「② 提取 AI 回复」直接成图谱！
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="qianwen">内置窗 · 通义千问 →</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="doubao">内置窗 · 豆包 →</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="yuanbao">内置窗 · 腾讯元宝 / WorkBuddy</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="kimi">内置窗 · Kimi</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;" data-workbench="deepseek">内置窗 · DeepSeek</button>
+                  <button type="button" class="btn btn-outline" style="height:34px;font-size:12px;border-color:var(--jade-line);color:var(--jade);" data-action="prepare-workbuddy">📂 生成 WorkBuddy 桌面任务包</button>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  <button type="button" class="btn btn-outline" style="height:31px;font-size:12px;" data-action="toggle-paste-reply">📋 从粘贴框回填 AI 回复</button>
+                  <button type="button" class="btn btn-outline" style="height:31px;font-size:12px;" data-action="apply-clipboard-reply">读取当前剪贴板生成考点树 ✨</button>
+                </div>
+                <div id="aiReplyPasteWrap" style="display:none;margin-top:8px;">
+                  <textarea class="ai-textarea" id="aiReplyPasteArea" rows="4" placeholder="粘贴来自通义千问 / 豆包 / WorkBuddy / DeepSeek 的完整回复（支持 JSON 或 ## 考点 Markdown）…"></textarea>
+                  <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
+                    <button type="button" class="btn btn-carbon" style="height:30px;font-size:12px;" data-action="apply-pasted-reply">立即解析并生成考点树 →</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ai-mode-pane" id="aiModePaneOffline" style="display:none;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <div style="font-size:12.5px;color:var(--ink-2);">不依赖网络与大模型，直接依据原题章节与导入笔记的关键词快速汇总成「知识点 + 对应真题」结构。</div>
+                  <button type="button" class="btn btn-carbon" id="aiOfflineBtn" data-action="run-offline-fusion">⚡ 立即离线按章节笔记归类 →</button>
+                </div>
+              </div>
+
+              <div class="ai-mode-pane" id="aiModePaneCli" style="display:none;">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">
+                  <span style="font-size:12px;font-weight:600;">本机工具：</span>
+                  <div id="aiCliDetectedList" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+                  <button type="button" class="ollama-pill" data-action="probe-ollama">🔍 探测本机 Ollama 模型</button>
+                  <div id="ollamaDetectedList" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div style="font-size:12px;color:var(--ink-2);">当前执行目标：<span class="mono" id="aiCliCurrentLabel" style="color:var(--jade);font-weight:600;">待选择</span></div>
+                  <button type="button" class="btn btn-carbon" id="aiCliRunBtn" data-action="run-local-agent-fusion">🖥️ 用当前本机模型 / CLI 智能融合 →</button>
+                </div>
+              </div>
+
+              <div class="ai-mode-pane" id="aiModePaneApi" style="display:none;">
+                <div style="display:grid;grid-template-columns:1.2fr 1.2fr auto;gap:8px;align-items:end;">
+                  <div>
+                    <label class="sec-label" for="aiPresetSel" style="margin-top:0;">模型平台预设</label>
+                    <select class="select" id="aiPresetSel" style="height:34px;"></select>
+                  </div>
+                  <div>
+                    <label class="sec-label" for="aiApiKey" style="margin-top:0;">API Key（仅存本机）</label>
+                    <input class="input" id="aiApiKey" type="password" placeholder="sk-...（Ollama 或 CLI 可留空）" style="height:34px;">
+                  </div>
+                  <button type="button" class="btn btn-carbon" id="aiRunBtn" style="height:34px;" data-action="run-ai-fusion">多模态 AI 自动分类 →</button>
+                </div>
+                <details class="ai-adv">
+                  <summary>高级模型参数与连通测试（可选：Base URL / 模型名 / 单批题数 / 梳理偏好）</summary>
+                  <div style="display:grid;grid-template-columns:1.4fr 1fr 84px auto;gap:8px;margin-top:8px;align-items:end;">
+                    <div>
+                      <label class="sec-label" for="aiBaseUrl" style="margin-top:0;">接口地址 (Base URL)</label>
+                      <input class="input" id="aiBaseUrl" style="height:32px;font-size:12px;">
+                    </div>
+                    <div>
+                      <label class="sec-label" for="aiModelName" style="margin-top:0;">模型名称</label>
+                      <input class="input" id="aiModelName" style="height:32px;font-size:12px;">
+                    </div>
+                    <div>
+                      <label class="sec-label" for="aiBatchSize" style="margin-top:0;">单批题数</label>
+                      <input class="input" id="aiBatchSize" type="number" min="5" max="60" value="24" style="height:32px;font-size:12px;">
+                    </div>
+                    <button type="button" class="btn btn-outline" style="height:32px;font-size:12px;" data-action="test-ai-conn">测试连通</button>
+                  </div>
+                  <div style="margin-top:8px;">
+                    <input class="input" id="aiCustomPrompt" placeholder="附加梳理偏好（可选，如：重点提炼计算公式与易错概念辨析）" style="height:32px;font-size:12px;">
+                  </div>
+                </details>
+              </div>
+
+              <div class="progress-track" id="aiProgTrack" style="margin-top:10px;"><div class="progress-fill" id="aiProgFill"></div></div>
+              <div class="mono" id="aiProgMsg" style="font-size:11.5px;color:var(--ink-2);margin-top:6px;">提示：第 ① 步载入题库和笔记后，任选一种整理方式即可生成「知识点 + 接题」知识树。</div>
+            </div>
+
+            <!-- Step 3 -->
+            <div class="ai-card">
+              <div class="ai-card-head">
+                <h3><span class="step-pill">3</span> 知识点组合接题预览与多格式导出</h3>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <input class="input" id="aiWorkspaceTitle" value="考点智能融合复习讲义" style="font-weight:700;height:32px;width:240px;font-size:12.5px;">
+                  <button type="button" class="btn btn-outline" style="height:30px;padding:0 10px;font-size:11.5px;" data-action="add-custom-topic">+ 新增考点</button>
+                  <button type="button" class="btn btn-outline" style="height:30px;padding:0 10px;font-size:11.5px;" data-action="merge-selected-topic">合并当前考点…</button>
+                </div>
+              </div>
+
+              <div id="aiEmptyTree" class="empty-state" style="padding:30px 20px;margin-bottom:14px;">
+                尚未生成考点知识树：完成第 ① ② 步后，这里将按「每个知识点精讲 + 紧接对应真题」展示，支持调题与修改摘要。
+              </div>
+              <div class="ai-tree-grid" id="aiTreeGrid" style="display:none;margin-bottom:16px;">
+                <div class="ai-topic-list" id="aiTopicList"></div>
+                <div id="aiTopicInspector" style="border:1px solid var(--line);border-radius:6px;padding:14px;background:var(--paper);max-height:520px;overflow-y:auto;"></div>
+              </div>
+
+              <div style="border-top:1px solid var(--line);padding-top:14px;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px;font-size:12px;">
+                  <strong style="font-size:12.5px;">编排方式：</strong>
+                  <select class="select" id="aiLayoutSel" style="width:auto;height:32px;padding:0 10px;font-size:12px;">
+                    <option value="inline">讲练一体（每知识点精要后紧接对应真题）</option>
+                    <option value="compact_answers_end">先练后对（每知识点后接空白题 + 节末答案核对）</option>
+                    <option value="split">讲练分册（前半册全考点串讲 + 后半册分考点题集）</option>
                   </select>
+                  <select class="select" id="aiVariantSel" style="width:auto;height:32px;padding:0 10px;font-size:12px;">
+                    <option value="withAnswersRed">朱批红标答案</option>
+                    <option value="withAnswersPlain">墨字附答案</option>
+                    <option value="withoutAnswers">空白自测卷</option>
+                  </select>
+                  <label><input type="checkbox" id="aiIncNotes" checked> 附笔记精要</label>
+                  <label><input type="checkbox" id="aiIncQs" checked> 附配套原题</label>
+                  <label><input type="checkbox" id="aiIncImgs" checked> 内嵌板书图</label>
                 </div>
-                <button class="btn btn-carbon" style="width:100%;height:40px;font-size:13px;" onclick="openPlatformBrowser(qs('yktEditionSel').value)">
-                  打开雨课堂微信扫码登录 →
-                </button>
-              </div>
 
-              <div id="srcPaneLocal" style="display:none;">
-                <div class="src-card">
-                  <strong>主流刷题软件 / 通用格式双向互转</strong>
-                  支持直接导入 <b>考试宝 / 磨题帮 Excel（.xlsx）</b>、<b>Word（.docx）</b>、<b>TXT / Markdown</b>、<b>JSON</b>（含学习通/雨课堂导出 JSON）以及 <b>CSV / Anki（.tsv）</b>，统一重排为 10.5pt A4 PDF 或互相转换导出。
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="fused_pdf" checked> A4 精讲 PDF (.pdf)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="docx" checked> Word 讲义 (.docx)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="html" checked> 交互刷题网页 (.html)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="xlsx"> Excel 分考点表 (.xlsx)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="md"> Markdown (.md)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="anki"> Anki 记忆卡 (.tsv)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="zip"> 单考点专题包 (.zip)</label>
+                  <label class="check-pill"><input type="checkbox" class="ai-out-chk" value="json"> 知识图谱 (.json)</label>
                 </div>
-                <button class="btn btn-carbon" style="width:100%;height:40px;font-size:13px;" onclick="importLocalFiles()">
-                  选择本地题库文件并载入（可多选） →
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
 
-        <!-- Step 1: Course Picker -->
-        <div class="container" id="paneStep1" style="display:none;">
-          <div class="toolbar">
-            <div class="search-box">
-              <svg viewBox="0 0 24 24" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input class="input" id="courseSearch" placeholder="按课程名称、练习名称或教师筛选…" oninput="renderPracticeGrid()">
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button class="btn btn-outline" onclick="openPlatformBrowser('chaoxing')">+ 网页补抓</button>
-              <button class="btn btn-outline" onclick="importLocalFiles()">+ 导入文件</button>
-              <button class="btn btn-outline" onclick="selectAllPractices(true)">全选当前</button>
-              <button class="btn btn-outline" onclick="selectAllPractices(false)">清空</button>
-              <button class="btn btn-text" onclick="refreshPractices()">刷新</button>
-            </div>
-          </div>
-
-          <div class="course-grid" id="practiceGrid"></div>
-
-          <div class="settlement-bar">
-            <div class="mono" style="font-size:12px;color:var(--ink-2);" id="selectedSummary">请选择至少一项课程练习</div>
-            <button class="btn btn-carbon" id="toStep2Btn" disabled onclick="goStep(2)">
-              进入版式与付印设置 →
-            </button>
-          </div>
-        </div>
-
-        <!-- Step 2: Export Press Bench -->
-        <div class="container" id="paneStep2" style="display:none;">
-          <div class="result-banner" id="resultBanner">
-            <div style="min-width:0;flex:1;">
-              <div class="result-title" id="resultTitle">正在准备导出…</div>
-              <div class="result-sub" id="resultSub">导出完成后保留登录态与课程选择，可直接切换版式再次生成。</div>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;" id="resultActions"></div>
-          </div>
-
-          <div class="studio-grid">
-            <div class="panel">
-              <div class="panel-head">
-                <h3>付印参数与范围</h3>
-                <span id="studioScopeBadge">0 项练习</span>
-              </div>
-
-              <span class="sec-label">交付载体（排版印刷 & 刷题软件互转）</span>
-              <div class="brick-grid">
-                <button class="brick active" data-fmt="pdf" onclick="setFormat('pdf')">
-                  <strong>A4 合并 PDF</strong>
-                  <span>全量连续合集</span>
-                </button>
-                <button class="brick" data-fmt="zip" onclick="setFormat('zip')">
-                  <strong>分类归档 ZIP</strong>
-                  <span>分卷与校验清单</span>
-                </button>
-                <button class="brick" data-fmt="img" onclick="setFormat('img')">
-                  <strong>逐题 PNG 图包</strong>
-                  <span>高清切片归档</span>
-                </button>
-                <button class="brick" data-fmt="xlsx" onclick="setFormat('xlsx')">
-                  <strong>刷题 Excel (.xlsx)</strong>
-                  <span>适配考试宝 / 磨题帮</span>
-                </button>
-                <button class="brick" data-fmt="anki" onclick="setFormat('anki')">
-                  <strong>Anki 记忆卡 (.tsv)</strong>
-                  <span>直接导入 Anki 卡片</span>
-                </button>
-                <button class="brick" data-fmt="md" onclick="setFormat('md')">
-                  <strong>Markdown (.md)</strong>
-                  <span>Notion / Obsidian</span>
-                </button>
-                <button class="brick" data-fmt="json" onclick="setFormat('json')">
-                  <strong>标准 JSON (.json)</strong>
-                  <span>完整结构无损归档</span>
-                </button>
-              </div>
-
-              <span class="sec-label">答案批注版式</span>
-              <div class="seg-track">
-                <button class="seg-btn active" data-var="withAnswersRed" onclick="setVariant('withAnswersRed')">朱批红标</button>
-                <button class="seg-btn" data-var="withAnswersPlain" onclick="setVariant('withAnswersPlain')">墨字附答</button>
-                <button class="seg-btn" data-var="withoutAnswers" onclick="setVariant('withoutAnswers')">空白试卷</button>
-              </div>
-
-              <div id="singleFiltersWrap" style="display:none;">
-                <div class="filter-grid">
-                  <div>
-                    <label class="sec-label" for="chapterSel">章节筛选</label>
-                    <select class="select" id="chapterSel"><option value="">全部章节</option></select>
-                  </div>
-                  <div>
-                    <label class="sec-label" for="qtypeSel">题型筛选</label>
-                    <select class="select" id="qtypeSel"><option value="">全部题型</option></select>
-                  </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+                  <span class="mono" style="font-size:11px;color:var(--jade);">支持：A4 PDF · WORD · 交互 HTML 刷题 · EXCEL · MARKDOWN · ANKI · 专题 ZIP</span>
+                  <button type="button" class="btn btn-carbon" id="aiExportBtn" data-action="export-ai-bundle" style="min-width:210px;height:38px;">
+                    一键导出已选全部成品 →
+                  </button>
                 </div>
-              </div>
-
-              <div class="toggle-list">
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">智能防隔页分页</div>
-                    <div class="toggle-desc">小题整题不跨页拆散；超长单题页内接续后下题另起一页</div>
-                  </div>
-                  <span class="switch">
-                    <input type="checkbox" id="smartPagination" checked onchange="updatePreviewCard()">
-                    <span class="switch-track"></span>
-                  </span>
-                </label>
-
-                <label class="toggle-row">
-                  <div>
-                    <div class="toggle-title">仅导出已练习题目</div>
-                    <div class="toggle-desc">关闭时同步拉取未练与已练全部题目并核对总数</div>
-                  </div>
-                  <span class="switch">
-                    <input type="checkbox" id="practicedOnly">
-                    <span class="switch-track"></span>
-                  </span>
-                </label>
-              </div>
-
-              <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;">
-                <button class="btn btn-outline" onclick="goStep(1)">返回重选</button>
-                <button class="btn btn-carbon" style="min-width:176px;height:40px;" id="exportBtn" onclick="submitExport()">
-                  开始生成并校验文档
-                </button>
+                <div id="aiExportResults" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;"></div>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
 
-            <!-- Live A4 Specimen Bench -->
-            <div class="panel">
-              <div class="panel-head">
-                <h3>A4 实样校对台</h3>
-                <span style="color:var(--jade);">10.5PT UNIFORM</span>
+      <!-- View 3: Archive History with Search & Format Filter -->
+      <section class="view" id="view-history">
+        <div class="scroll-body">
+          <div class="container">
+            <div class="toolbar">
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input class="input" id="historySearchInput" placeholder="搜索课程名称、文件名或路径…">
               </div>
+              <div class="filter-pills" id="historyFilterPills">
+                <button type="button" class="f-pill active" data-hfmt="all">全部</button>
+                <button type="button" class="f-pill" data-hfmt="pdf">PDF</button>
+                <button type="button" class="f-pill" data-hfmt="zip">ZIP</button>
+                <button type="button" class="f-pill" data-hfmt="xlsx">Excel</button>
+                <button type="button" class="f-pill" data-hfmt="anki">Anki</button>
+                <button type="button" class="f-pill" data-hfmt="md">Markdown</button>
+                <button type="button" class="f-pill" data-hfmt="json">JSON</button>
+              </div>
+              <button type="button" class="btn btn-outline" data-action="open-export-dir">打开输出目录</button>
+            </div>
+            <div class="mono" style="font-size:11.5px;color:var(--ink-3);margin-bottom:10px;" id="historySummary">已保存的全部导出文件记录</div>
+            <div id="historyList"></div>
+          </div>
+        </div>
+      </section>
 
-              <div class="cutting-mat">
-                <div class="a4-paper">
-                  <span class="crop tl"></span><span class="crop tr"></span>
-                  <span class="crop bl"></span><span class="crop br"></span>
-
-                  <div class="a4-h2">
-                    <span>示例讲义 · 导论与计算</span>
-                    <span class="mono" style="font-size:10px;color:#8a867e;">210×297 mm</span>
-                  </div>
-                  <div class="a4-qh">第 1 题 <span>(2683548)</span></div>
-                  <div>某系统矢量场公式 <em>E</em> 与正文保持严格统一的 10.5pt 视觉比例：</div>
-                  <div class="a4-opt" id="prevOptA">A. 忽略公式缩放直接拼接</div>
-                  <div class="a4-opt red" id="prevOptB">B. 剥离杂乱样式并等比校准 Wiris 公式</div>
-                  <div class="a4-ans" id="prevAnswerBlock">
-                    <span class="a4-ans-tag red" id="prevAnsTag">答案 · B</span>
-                    <div style="margin-top:4px;color:#57544e;">附对齐解析，导出前已预内联 OSS 图片并校验零溢出。</div>
-                  </div>
+      <!-- View 4: Diagnostics & Audit Logs -->
+      <section class="view" id="view-logs">
+        <div class="scroll-body">
+          <div class="container">
+            <div class="toolbar">
+              <div class="mono" style="font-size:12px;color:var(--ink-2);">完整性核对、图片预内联与内核调度日志</div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <div class="filter-pills" id="logFilterPills">
+                  <button type="button" class="f-pill active" data-llvl="all">全部</button>
+                  <button type="button" class="f-pill" data-llvl="error">仅报错</button>
+                  <button type="button" class="f-pill" data-llvl="warn">警告</button>
                 </div>
-              </div>
-
-              <div class="meta-ledger">
-                <div class="meta-row"><span>版面规范</span><strong>ISO A4 · 四周 18 mm 留白</strong></div>
-                <div class="meta-row"><span>分页规则</span><strong id="studioPagSpec">已开启 · 小题整题不跨页</strong></div>
-                <div class="meta-row"><span>输出目录</span><strong id="studioOutDir" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Documents/CCTRExport</strong></div>
-                <div class="meta-row"><span>归档约束</span><strong>直接输出成品，零空子目录</strong></div>
+                <button type="button" class="btn btn-outline" data-action="copy-logs">复制日志</button>
+                <button type="button" class="btn btn-outline" data-action="clear-logs">清空日志</button>
               </div>
             </div>
+            <div class="log-console" id="fullLogBox"></div>
           </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </main>
+  </div>
+</div>
 
-    <!-- View 2: Archive History -->
-    <section class="view" id="view-history">
-      <div class="scroll-body">
-        <div class="container">
-          <div class="toolbar">
-            <div class="mono" style="font-size:12px;color:var(--ink-2);" id="historySummary">已保存的全部导出文件记录</div>
-            <button class="btn btn-outline" onclick="bridge && bridge.openExportDir()">打开输出目录</button>
-          </div>
-          <div id="historyList"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- View 3: Audit Logs -->
-    <section class="view" id="view-logs">
-      <div class="scroll-body">
-        <div class="container">
-          <div class="toolbar">
-            <div class="mono" style="font-size:12px;color:var(--ink-2);">完整性核对、图片预内联与内核调度日志</div>
-            <div style="display:flex;gap:8px;">
-              <button class="btn btn-outline" onclick="copyLogs()">复制日志</button>
-              <button class="btn btn-outline" onclick="clearLogs()">清空日志</button>
-            </div>
-          </div>
-          <div class="log-console" id="fullLogBox"></div>
-        </div>
-      </div>
-    </section>
-  </main>
+<div class="drag-curtain" id="dragCurtain">
+  <div class="drag-curtain-box">📥 松开鼠标即可智能导入题库 / 课堂笔记 / 板书照片</div>
 </div>
 
 <!-- Activity Slide-over Drawer -->
-<div class="drawer-mask" id="drawerMask" onclick="toggleDrawer(false)"></div>
+<div class="drawer-mask" id="drawerMask" data-action="close-drawer"></div>
 <aside class="drawer" id="activityDrawer">
   <div style="display:flex;align-items:center;justify-content:space-between;padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--line);">
     <strong style="font-size:14px;">队列与最近校验</strong>
-    <button class="btn btn-text" onclick="toggleDrawer(false)">关闭</button>
+    <button type="button" class="btn btn-text" data-action="close-drawer">关闭</button>
   </div>
   <div class="mono" style="font-size:11px;color:var(--ink-3);margin-bottom:8px;">RECENT TASKS</div>
   <div id="drawerTasks" style="max-height:44%;overflow-y:auto;margin-bottom:14px;"></div>
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
     <span class="mono" style="font-size:11px;color:var(--ink-3);">LIVE LOG</span>
-    <button class="btn btn-text" style="height:26px;font-size:11.5px;" onclick="toggleDrawer(false);switchView('logs')">查看完整日志</button>
+    <button type="button" class="btn btn-text" style="height:26px;font-size:11.5px;" data-action="drawer-to-logs">查看完整日志</button>
   </div>
   <div class="log-console" id="drawerLogBox" style="min-height:140px;font-size:11px;padding:10px 12px;"></div>
 </aside>
 
 <!-- Kernel Modal -->
-<div class="modal-mask" id="kernelModal" onclick="if(event.target===this)closeKernelModal()">
+<div class="modal-mask" id="kernelModal">
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid var(--line);">
       <strong style="font-size:15px;">PDF 与图像渲染引擎</strong>
-      <button class="btn btn-text" onclick="closeKernelModal()">关闭</button>
+      <button type="button" class="btn btn-text" data-action="close-kernel-modal">关闭</button>
     </div>
     <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:14px;">
-      优先复用本机 Edge / Chrome 无头渲染，或自动下载便携版 Chromium。
+      优先复用本机 Edge / Chrome 无头渲染，或自动下载便携版 Chromium，无外网时自动切换内置 QtWebEngine。
     </div>
     <div id="kernelList"></div>
     <div class="progress-track" id="kernelProgTrack"><div class="progress-fill" id="kernelProgFill"></div></div>
     <div id="kernelProgMsg" class="mono" style="font-size:11.5px;color:var(--ink-2);margin-top:6px;"></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;">
-      <button class="btn btn-outline" onclick="detectKernels()">重新检测</button>
-      <button class="btn btn-carbon" id="dlKernelBtn" onclick="downloadKernel()">安装所选内核</button>
+      <button type="button" class="btn btn-outline" data-action="detect-kernels">重新检测</button>
+      <button type="button" class="btn btn-carbon" id="dlKernelBtn" data-action="download-kernel">安装所选内核</button>
     </div>
   </div>
 </div>
 
 <div class="toast" id="toast"></div>
-
-<script>
-let bridge = null;
-let currentView = 'workspace';
-let currentStep = 0;
-let isLoggedIn = false;
-let sessionAccount = null;
-let practices = [];
-let selectedIds = new Set();
-let exportFmt = 'pdf';
-let exportVariant = 'withAnswersRed';
-let kernelsState = { preferred: 'auto', labels: [], items: {} };
-let savedAccounts = [];
-let tasksCache = [];
-let logsCache = [];
-let activeTaskId = null;
-let lastTasksSig = '';
-let lastLogsSig = '';
-
-const qs = id => document.getElementById(id);
-
-function showToast(msg) {
-  const t = qs('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
-}
-
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-}
-
-function shortPathLabel(p) {
-  if (!p) return 'Documents/CCTRExport';
-  const parts = String(p).replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts.length >= 2 ? parts.slice(-2).join('/') : p;
-}
-
-function applyTheme(dark) {
-  document.documentElement.classList.toggle('dark', !!dark);
-  qs('themeBtn').innerHTML = dark
-    ? '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/></svg>'
-    : '<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
-}
-
-function toggleTheme() {
-  const dark = !document.documentElement.classList.contains('dark');
-  applyTheme(dark);
-  if (bridge) bridge.setDarkMode(dark);
-}
-
-function togglePassword() {
-  const inp = qs('passInput');
-  inp.type = inp.type === 'password' ? 'text' : 'password';
-}
-
-function switchView(view) {
-  currentView = view;
-  document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.view === view));
-  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
-}
-
-function toggleDrawer(show) {
-  qs('drawerMask').classList.toggle('show', !!show);
-  qs('activityDrawer').classList.toggle('show', !!show);
-}
-
-function tryGoStep(step) {
-  if (step > 0 && !isLoggedIn) return;
-  if (step === 2 && selectedIds.size === 0) return;
-  goStep(step);
-}
-
-function goStep(step) {
-  currentStep = step;
-  qs('paneStep0').style.display = step === 0 ? 'flex' : 'none';
-  qs('paneStep1').style.display = step === 1 ? 'flex' : 'none';
-  qs('paneStep2').style.display = step === 2 ? 'flex' : 'none';
-
-  [0, 1, 2].forEach(i => {
-    const chip = qs('stepChip' + i);
-    chip.classList.toggle('active', i === step);
-    chip.classList.toggle('done', i < step || (i === 0 && isLoggedIn && step > 0));
-    if (i === 1) chip.disabled = !isLoggedIn;
-    if (i === 2) chip.disabled = !isLoggedIn || selectedIds.size === 0;
-  });
-
-  if (step === 2) {
-    qs('studioScopeBadge').textContent = `已选 ${selectedIds.size} 项练习`;
-    loadFiltersIfSingle();
-    updatePreviewCard();
-  }
-}
-
-/* ── Captcha & Auth ────────────────────── */
-function refreshCaptcha() {
-  if (!bridge) return;
-  qs('ocrStatusTag').textContent = '识别中…';
-  qs('ocrStatusTag').className = 'ocr-note wait';
-  qs('captchaPlaceholder').style.display = 'inline';
-  qs('captchaImg').style.display = 'none';
-  bridge.fetchCaptcha();
-}
-
-function selectSourceTab(src) {
-  document.querySelectorAll('.source-tab').forEach(b => b.classList.toggle('active', b.dataset.src === src));
-  qs('srcPaneCctr').style.display = src === 'cctr' ? 'block' : 'none';
-  qs('srcPaneChaoxing').style.display = src === 'chaoxing' ? 'block' : 'none';
-  qs('srcPaneYuketang').style.display = src === 'yuketang' ? 'block' : 'none';
-  qs('srcPaneLocal').style.display = src === 'local' ? 'block' : 'none';
-}
-
-function openPlatformBrowser(key) {
-  if (bridge && bridge.openPlatformBrowser) bridge.openPlatformBrowser(key || 'chaoxing');
-}
-
-function importLocalFiles() {
-  if (bridge && bridge.importLocalFiles) bridge.importLocalFiles();
-}
-
-function submitLogin() {
-  if (!bridge) return;
-  const school = qs('schoolInput').value.trim();
-  const user = qs('userInput').value.trim();
-  const pass = qs('passInput').value;
-  const captcha = qs('captchaInput').value.trim();
-  const err = qs('loginErr');
-  err.classList.remove('show');
-  if (!school || !user || !pass) {
-    err.textContent = '请填写学校代码、学号与密码';
-    err.classList.add('show');
-    return;
-  }
-  const btn = qs('loginBtn');
-  btn.disabled = true;
-  btn.textContent = '正在校验会话并拉取目录…';
-  sessionAccount = { school, username: user, password: pass };
-  bridge.login(school, user, pass, captcha, true);
-}
-
-function signOut() {
-  if (bridge) bridge.resetSession();
-  isLoggedIn = false;
-  practices = [];
-  selectedIds.clear();
-  activeTaskId = null;
-  qs('resultBanner').classList.remove('show', 'ok', 'err');
-  qs('sessionPill').classList.remove('show');
-  qs('switchAccBtn').style.display = 'none';
-  qs('passInput').value = '';
-  qs('captchaInput').value = '';
-  goStep(0);
-  refreshCaptcha();
-  showToast('已安全断开当前账号');
-}
-
-/* ── Practices Grid ────────────────────── */
-function renderPracticeGrid() {
-  const kw = qs('courseSearch').value.trim().toLowerCase();
-  const list = practices.filter(p => !kw ||
-    (p.lesson_name || '').toLowerCase().includes(kw) ||
-    (p.practice_name || '').toLowerCase().includes(kw) ||
-    (p.teacher_name || '').toLowerCase().includes(kw)
-  );
-  const grid = qs('practiceGrid');
-  if (!list.length) {
-    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1;">没有匹配的课程练习</div>';
-  } else {
-    grid.innerHTML = list.map(p => {
-      const sel = selectedIds.has(String(p.id));
-      const cnt = p.question_count != null ? `${p.question_count} 题` : '待核';
-      return `
-        <div class="course-card ${sel ? 'selected' : ''}" onclick="togglePractice('${escapeHtml(p.id)}')">
-          <div class="sq-check"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
-          <div class="course-body">
-            <div class="course-top">
-              <div class="course-title">${escapeHtml(p.lesson_name || p.practice_name)}</div>
-              <span class="q-tag">${cnt}</span>
-            </div>
-            <div class="course-sub">${escapeHtml(p.practice_name)}</div>
-            ${p.teacher_name ? `<div class="course-foot">教师 · ${escapeHtml(p.teacher_name)}</div>` : ''}
-          </div>
-        </div>
-      `;
-    }).join('');
-  }
-  updateSelectedSummary();
-}
-
-function togglePractice(id) {
-  id = String(id);
-  if (selectedIds.has(id)) selectedIds.delete(id);
-  else selectedIds.add(id);
-  renderPracticeGrid();
-}
-
-function selectAllPractices(flag) {
-  const kw = qs('courseSearch').value.trim().toLowerCase();
-  const visible = practices.filter(p => !kw ||
-    (p.lesson_name || '').toLowerCase().includes(kw) ||
-    (p.practice_name || '').toLowerCase().includes(kw) ||
-    (p.teacher_name || '').toLowerCase().includes(kw)
-  );
-  visible.forEach(p => {
-    if (flag) selectedIds.add(String(p.id));
-    else selectedIds.delete(String(p.id));
-  });
-  renderPracticeGrid();
-}
-
-function updateSelectedSummary() {
-  const chosen = practices.filter(p => selectedIds.has(String(p.id)));
-  const totalQ = chosen.reduce((acc, p) => acc + (Number(p.question_count) || 0), 0);
-  qs('selectedSummary').textContent = chosen.length
-    ? `已选 ${chosen.length} 项练习 · 约 ${totalQ} 道题`
-    : '请选择至少一项课程练习';
-  qs('toStep2Btn').disabled = chosen.length === 0;
-  qs('stepChip2').disabled = chosen.length === 0;
-}
-
-function refreshPractices() {
-  if (!sessionAccount || !bridge) return;
-  showToast('正在刷新课程目录…');
-  bridge.login(sessionAccount.school, sessionAccount.username, sessionAccount.password, '', true);
-}
-
-/* ── Export Press Bench ────────────────── */
-function setFormat(fmt) {
-  exportFmt = fmt;
-  document.querySelectorAll('.brick').forEach(c => c.classList.toggle('active', c.dataset.fmt === fmt));
-}
-
-function setVariant(v) {
-  exportVariant = v;
-  document.querySelectorAll('.seg-btn').forEach(p => p.classList.toggle('active', p.dataset.var === v));
-  updatePreviewCard();
-}
-
-function updatePreviewCard() {
-  const optB = qs('prevOptB');
-  const ans = qs('prevAnswerBlock');
-  const tag = qs('prevAnsTag');
-  const isRed = exportVariant === 'withAnswersRed';
-  optB.classList.toggle('red', isRed);
-  if (tag) tag.classList.toggle('red', isRed);
-  ans.style.display = exportVariant === 'withoutAnswers' ? 'none' : 'block';
-  const pagEl = qs('studioPagSpec');
-  if (pagEl) {
-    const on = qs('smartPagination') ? qs('smartPagination').checked : true;
-    pagEl.textContent = on ? '已开启 · 小题整题不跨页' : '已关闭 · 紧凑连续分页';
-  }
-}
-
-function loadFiltersIfSingle() {
-  const wrap = qs('singleFiltersWrap');
-  const cSel = qs('chapterSel');
-  const qSel = qs('qtypeSel');
-  cSel.innerHTML = '<option value="">全部章节</option>';
-  qSel.innerHTML = '<option value="">全部题型</option>';
-  if (selectedIds.size !== 1 || !bridge) {
-    wrap.style.display = 'none';
-    return;
-  }
-  const pid = Array.from(selectedIds)[0];
-  const item = practices.find(p => String(p.id) === pid);
-  if (!item) { wrap.style.display = 'none'; return; }
-  wrap.style.display = 'block';
-  bridge.loadFilters(item.json);
-}
-
-function submitExport() {
-  if (!bridge) return;
-  const chosen = practices.filter(p => selectedIds.has(String(p.id)));
-  if (!chosen.length) return showToast('请先选择练习');
-
-  const chVal = qs('chapterSel').value;
-  const qtVal = qs('qtypeSel').value;
-  const payload = {
-    format: exportFmt,
-    variant: exportVariant,
-    practicedOnly: qs('practicedOnly').checked,
-    smartPagination: qs('smartPagination').checked,
-    practices: chosen.map(p => p.json),
-    chapters: chVal ? [JSON.parse(chVal)] : [],
-    questionTypes: qtVal ? [JSON.parse(qtVal)] : [],
-  };
-  bridge.submitExport(JSON.stringify(payload), resStr => {
-    const res = JSON.parse(resStr);
-    if (!res.ok) {
-      showToast(res.error || '提交失败');
-      return;
-    }
-    activeTaskId = res.taskId;
-    renderResultBanner();
-    showToast(`任务 #${res.taskId} 已开始处理`);
-  });
-}
-
-function renderResultBanner() {
-  const banner = qs('resultBanner');
-  if (!activeTaskId) { banner.classList.remove('show'); return; }
-  const t = tasksCache.find(x => x.id === activeTaskId);
-  if (!t) return;
-  banner.classList.add('show');
-  banner.classList.remove('ok', 'err');
-  const titleEl = qs('resultTitle');
-  const subEl = qs('resultSub');
-  const actEl = qs('resultActions');
-
-  if (t.status === 'success') {
-    banner.classList.add('ok');
-    titleEl.textContent = `完成导出：${t.file_name || t.title}`;
-    subEl.textContent = `${t.file_size ? t.file_size + ' · ' : ''}当前仍保持已连接状态，可直接切换载体或版式继续生成。`;
-    actEl.innerHTML = `
-      <button class="btn btn-carbon" onclick="bridge.openTaskFile(${t.id})">打开成稿</button>
-      <button class="btn btn-outline" onclick="bridge.openTaskDir(${t.id})">定位目录</button>
-    `;
-  } else if (t.status === 'failed') {
-    banner.classList.add('err');
-    titleEl.textContent = `任务 #${t.id} 导出失败`;
-    subEl.textContent = '请查看审校日志排查详细报错，或切换渲染引擎后重试。';
-    actEl.innerHTML = `<button class="btn btn-outline" onclick="switchView('logs')">查看审校日志</button>`;
-  } else {
-    titleEl.textContent = `正在后台制版：${t.title}`;
-    subEl.textContent = '正在核对题目总数、直连内联远程图片并执行 A4 分页校验…';
-    actEl.innerHTML = `<button class="btn btn-outline" onclick="toggleDrawer(true)">查看进度</button>`;
-  }
-}
-
-/* ── Folder & Kernel Settings ──────────── */
-function applyExportDirUI(dir) {
-  const short = shortPathLabel(dir);
-  qs('exportDirLabel').textContent = short;
-  qs('studioOutDir').textContent = dir || 'Documents/CCTRExport';
-  qs('studioOutDir').title = dir || '';
-}
-
-function chooseExportDir() {
-  if (!bridge) return;
-  bridge.chooseExportDir(resStr => {
-    const res = JSON.parse(resStr);
-    if (res.ok && res.exportDir) {
-      applyExportDirUI(res.exportDir);
-      showToast('已更新默认输出目录');
-    }
-  });
-}
-
-function applyKernelState(k) {
-  kernelsState = k || kernelsState;
-  const pref = kernelsState.preferred || 'auto';
-  const item = (kernelsState.items || {})[pref] || (kernelsState.items || {}).auto || {};
-  qs('kernelDockLabel').textContent = item.name ? `${item.name}${item.version ? ' ' + item.version.split('.')[0] : ''}` : '自动优选';
-  qs('kernelDockDot').style.color = item.installed ? 'var(--jade)' : 'var(--amber)';
-  renderKernelModalList();
-}
-
-function openKernelModal() {
-  renderKernelModalList();
-  qs('kernelModal').classList.add('show');
-}
-function closeKernelModal() { qs('kernelModal').classList.remove('show'); }
-
-function renderKernelModalList() {
-  const list = qs('kernelList');
-  if (!list) return;
-  const labels = kernelsState.labels || [];
-  const items = kernelsState.items || {};
-  const pref = kernelsState.preferred || 'auto';
-  list.innerHTML = labels.map(l => {
-    const info = items[l.key] || {};
-    const statusText = info.installed
-      ? `<span class="mono" style="color:var(--jade);font-weight:600;">就绪${info.version ? ' · ' + escapeHtml(info.version) : ''}</span>`
-      : `<span class="mono" style="color:var(--amber);font-weight:600;">未安装${info.can_download ? '（可下载）' : ''}</span>`;
-    return `
-      <div class="kernel-item ${pref === l.key ? 'active' : ''}" onclick="selectKernel('${l.key}')">
-        <div>
-          <div style="font-weight:600;font-size:12.5px;">${escapeHtml(l.label)}</div>
-          <div class="mono" style="font-size:11px;color:var(--ink-3);margin-top:2px;">${escapeHtml(info.path || info.source || '')}</div>
-        </div>
-        <div style="font-size:11.5px;white-space:nowrap;">${statusText}</div>
-      </div>
-    `;
-  }).join('');
-}
-
-function selectKernel(kind) {
-  if (!bridge) return;
-  bridge.selectKernel(kind, resStr => {
-    applyKernelState(JSON.parse(resStr));
-    showToast('已切换渲染内核策略');
-  });
-}
-function detectKernels() {
-  if (!bridge) return;
-  bridge.detectKernels(resStr => {
-    applyKernelState(JSON.parse(resStr));
-    showToast('本机内核检测完成');
-  });
-}
-function downloadKernel() {
-  if (!bridge) return;
-  qs('dlKernelBtn').disabled = true;
-  qs('kernelProgTrack').classList.add('show');
-  bridge.downloadKernel(kernelsState.preferred || 'chromium');
-}
-
-/* ── State Sync ────────────────────────── */
-function renderStatePayload(data) {
-  tasksCache = data.tasks || [];
-  logsCache = data.logs || [];
-
-  const tasksSig = JSON.stringify(tasksCache);
-  if (tasksSig !== lastTasksSig) {
-    lastTasksSig = tasksSig;
-    renderTasksUI();
-    renderResultBanner();
-  }
-
-  const logsSig = `${logsCache.length}:${logsCache.length ? logsCache[logsCache.length - 1].id : 0}`;
-  if (logsSig !== lastLogsSig) {
-    lastLogsSig = logsSig;
-    renderLogsUI();
-  }
-}
-
-function renderSavedAccounts() {
-  const box = qs('savedAccountsBox');
-  if (!box) return;
-  if (!savedAccounts || !savedAccounts.length) {
-    box.innerHTML = '<div class="quick-empty">成功登录后自动记住学校代码与学号，下次点击即可填入。</div>';
-    return;
-  }
-  box.innerHTML = '<div class="acc-list">' + savedAccounts.map(acc => `
-    <div class="acc-chip">
-      <button type="button" class="acc-fill" onclick="fillSavedAccount('${escapeHtml(acc.school)}','${escapeHtml(acc.username)}')">
-        <span class="acc-school">${escapeHtml(acc.school)}</span>
-        <span class="acc-user">${escapeHtml(acc.username)}</span>
-      </button>
-      <button type="button" class="acc-del" title="移除记忆账号" onclick="removeSavedAccount('${escapeHtml(acc.school)}','${escapeHtml(acc.username)}')">×</button>
-    </div>
-  `).join('') + '</div>';
-}
-
-function fillSavedAccount(school, username) {
-  qs('schoolInput').value = school || '';
-  qs('userInput').value = username || '';
-  qs('passInput').focus();
-  showToast(`已填入 ${school} · ${username}`);
-}
-
-function removeSavedAccount(school, username) {
-  if (!bridge || !bridge.removeSavedAccount) return;
-  bridge.removeSavedAccount(school, username, raw => {
-    const res = JSON.parse(raw);
-    savedAccounts = res.savedAccounts || [];
-    renderSavedAccounts();
-  });
-}
-
-function renderQuickExports() {
-  const box = qs('quickExportsBox');
-  if (!box) return;
-  const ready = tasksCache.filter(t => t.status === 'success' && t.file_path).slice(0, 5);
-  if (!ready.length) {
-    box.innerHTML = '<div class="quick-empty">暂无最近导出成稿。</div>';
-    return;
-  }
-  box.innerHTML = '<div class="quick-list">' + ready.map(t => `
-    <div class="quick-row">
-      <div class="quick-main">
-        <div class="quick-name" title="${escapeHtml(t.file_name || t.title)}">${escapeHtml(t.file_name || t.title)}</div>
-        <div class="quick-meta">${escapeHtml((t.create_time || '').slice(5, 16))}${t.file_size ? ' · ' + escapeHtml(t.file_size) : ''}</div>
-      </div>
-      <div style="display:flex;gap:6px;flex-shrink:0;">
-        <button type="button" class="btn btn-carbon" style="height:28px;padding:0 10px;font-size:11.5px;" onclick="bridge && bridge.openTaskFile(${t.id})">打开</button>
-        <button type="button" class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11.5px;" onclick="bridge && bridge.openTaskDir(${t.id})">目录</button>
-      </div>
-    </div>
-  `).join('') + '</div>';
-}
-
-function renderTasksUI() {
-  const busy = tasksCache.filter(t => t.status === 'processing' || t.status === 'waiting').length;
-  const badge = qs('navTaskBadge');
-  badge.style.display = tasksCache.length ? 'inline-block' : 'none';
-  badge.textContent = String(tasksCache.length);
-
-  const pill = qs('activityPill');
-  pill.classList.toggle('busy', busy > 0);
-  if (busy > 0) {
-    qs('activityDot').className = 'pulse';
-    qs('activityLabel').textContent = `制版中 (${busy})`;
-  } else if (tasksCache.length) {
-    qs('activityDot').className = 'dot';
-    qs('activityDot').style.color = tasksCache[0].status === 'success' ? 'var(--jade)' : 'var(--vermilion)';
-    qs('activityLabel').textContent = tasksCache[0].file_name || tasksCache[0].title;
-  } else {
-    qs('activityDot').className = 'dot';
-    qs('activityDot').style.color = 'var(--ink-3)';
-    qs('activityLabel').textContent = '空闲';
-  }
-
-  const fmtNames = {
-    pdf: 'A4 PDF',
-    zip: '分类 ZIP',
-    img: 'PNG 图包',
-    xlsx: 'Excel 刷题表',
-    anki: 'Anki 记忆卡',
-    md: 'Markdown 讲义',
-    json: '结构化 JSON'
-  };
-  const statusLabels = { success: '完成', processing: '制版中', waiting: '队列中', failed: '失败' };
-  qs('historySummary').textContent = tasksCache.length
-    ? `共 ${tasksCache.length} 条归档记录`
-    : '暂无归档记录';
-
-  const histBox = qs('historyList');
-  renderQuickExports();
-  if (!tasksCache.length) {
-    histBox.innerHTML = '<div class="empty-state">尚无导出成稿记录，在“工作台”提交导出后将在此归档。</div>';
-  } else {
-    histBox.innerHTML = tasksCache.map(t => `
-      <div class="ledger-row">
-        <div style="min-width:0;flex:1;">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="ledger-title">${escapeHtml(t.file_name || t.title)}</span>
-            <span class="status-tag ${t.status}">${statusLabels[t.status] || t.status}</span>
-            <span class="mono" style="font-size:11px;color:var(--ink-3);">${fmtNames[t.export_type] || t.export_type}</span>
-          </div>
-          <div class="ledger-meta">
-            ${escapeHtml(t.create_time)}${t.file_size ? ' · ' + escapeHtml(t.file_size) : ''}${t.file_path ? ' · ' + escapeHtml(t.file_path) : ''}
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          ${t.status === 'success' ? `
-            <button class="btn btn-carbon" style="height:32px;padding:0 12px;font-size:12px;" onclick="bridge.openTaskFile(${t.id})">打开成稿</button>
-            <button class="btn btn-outline" style="height:32px;padding:0 12px;font-size:12px;" onclick="bridge.openTaskDir(${t.id})">定位目录</button>
-          ` : ''}
-          ${t.status === 'failed' ? `<button class="btn btn-outline" style="height:32px;padding:0 12px;font-size:12px;" onclick="bridge.runTask(${t.id})">重试</button>` : ''}
-          <button class="btn btn-danger-text" onclick="bridge.deleteTask(${t.id})">移除</button>
-        </div>
-      </div>
-    `).join('');
-  }
-
-  const dBox = qs('drawerTasks');
-  dBox.innerHTML = tasksCache.slice(0, 6).map(t => `
-    <div style="padding:10px 12px;border:1px solid var(--line);border-radius:6px;margin-bottom:8px;background:var(--sheet-soft);">
-      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
-        <span style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(t.title)}</span>
-        <span class="status-tag ${t.status}">${statusLabels[t.status] || t.status}</span>
-      </div>
-      <div class="mono" style="font-size:10.5px;color:var(--ink-3);margin-top:4px;">${escapeHtml(t.create_time)}${t.file_size ? ' · ' + t.file_size : ''}</div>
-    </div>
-  `).join('') || '<div style="font-size:12px;color:var(--ink-3);">暂无最近任务</div>';
-}
-
-function renderLogsUI() {
-  const html = logsCache.map(l => {
-    const ts = (l.create_time || '').slice(11, 19);
-    return `<div class="log-line ${escapeHtml(l.level)}"><span class="log-ts">${escapeHtml(ts)}</span><span class="log-id">#${l.task_id}</span><span class="log-msg">${escapeHtml(l.message)}</span></div>`;
-  }).join('') || '<div style="color:var(--ink-3);">暂无审校日志</div>';
-
-  ['fullLogBox', 'drawerLogBox'].forEach(boxId => {
-    const el = qs(boxId);
-    if (!el) return;
-    const prevTop = el.scrollTop;
-    const wasAtBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40;
-    el.innerHTML = html;
-    if (wasAtBottom) el.scrollTop = el.scrollHeight;
-    else el.scrollTop = prevTop;
-  });
-}
-
-function copyLogs() {
-  const text = logsCache.map(l => `[${(l.create_time || '').slice(11, 19)}] #${l.task_id} [${l.level}] ${l.message}`).join('\n');
-  navigator.clipboard.writeText(text).then(() => showToast('已复制审校日志'));
-}
-
-function clearLogs() {
-  if (bridge) bridge.clearLogs();
-  showToast('已清空日志');
-}
-
-/* ── Frameless Window Drag & Resize ─────── */
-function startResize(e, edge) {
-  if (e.button !== 0 || !bridge) return;
-  e.preventDefault();
-  bridge.windowStartResize(edge);
-}
-
-function updateMaxIcon(isMax) {
-  const btn = qs('maxBtn');
-  if (!btn) return;
-  btn.title = isMax ? '向下还原' : '最大化';
-  btn.innerHTML = isMax
-    ? '<svg viewBox="0 0 16 16"><rect x="3" y="5" width="8" height="8" rx="0.8"/><path d="M5.5 3h7.5v7.5"/></svg>'
-    : '<svg viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="0.8"/></svg>';
-}
-
-qs('topbar').addEventListener('mousedown', e => {
-  if (e.button !== 0 || !bridge) return;
-  if (e.target.closest('button, a, input, select, .tool-group, .win-controls, .nav-tab')) return;
-  bridge.windowStartDrag();
-});
-
-qs('topbar').addEventListener('dblclick', e => {
-  if (!bridge) return;
-  if (e.target.closest('button, a, input, select, .tool-group, .win-controls, .nav-tab')) return;
-  bridge.windowToggleMaximize();
-});
-
-/* ── Keyboard & Bridge Init ────────────── */
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeKernelModal(); toggleDrawer(false); }
-  if (e.key === 'Enter' && currentView === 'workspace' && currentStep === 0 && !qs('loginBtn').disabled) {
-    submitLogin();
-  }
-});
-
-function initBridge() {
-  if (typeof QWebChannel === 'undefined' || typeof qt === 'undefined') {
-    setTimeout(initBridge, 50);
-    return;
-  }
-  new QWebChannel(qt.webChannelTransport, channel => {
-    bridge = channel.objects.cctrBridge;
-
-    bridge.getInitialState(raw => {
-      const state = JSON.parse(raw);
-      applyTheme(state.darkMode);
-      applyExportDirUI(state.exportDir);
-      savedAccounts = state.savedAccounts || [];
-      renderSavedAccounts();
-      applyKernelState(state.kernels);
-      renderStatePayload(state);
-      refreshCaptcha();
-    });
-
-    bridge.captchaReady.connect(raw => {
-      const res = JSON.parse(raw);
-      const imgUri = res.imageDataUri || res.image || '';
-      const ocrCode = res.code || res.ocr || '';
-      if (res.ok && imgUri) {
-        qs('captchaImg').src = imgUri;
-        qs('captchaImg').style.display = 'block';
-        qs('captchaPlaceholder').style.display = 'none';
-        if (ocrCode) {
-          qs('captchaInput').value = ocrCode;
-          qs('ocrStatusTag').textContent = `OCR · ${ocrCode}`;
-          qs('ocrStatusTag').className = 'ocr-note';
-        } else {
-          qs('captchaInput').value = '';
-          qs('ocrStatusTag').textContent = res.ocrAvailable ? '请手动输入' : '需手动输入';
-          qs('ocrStatusTag').className = 'ocr-note wait';
-        }
-      } else {
-        qs('captchaPlaceholder').style.display = 'inline';
-        qs('captchaPlaceholder').textContent = '获取失败';
-        qs('ocrStatusTag').textContent = '点击图片重试';
-        qs('ocrStatusTag').className = 'ocr-note wait';
-      }
-    });
-
-    bridge.loginDone.connect(raw => {
-      const res = JSON.parse(raw);
-      const btn = qs('loginBtn');
-      btn.disabled = false;
-      btn.textContent = '连接并载入题库';
-      if (!res.ok) {
-        qs('loginErr').textContent = res.error || '登录失败';
-        qs('loginErr').classList.add('show');
-        refreshCaptcha();
-        return;
-      }
-      isLoggedIn = true;
-      if (Array.isArray(res.savedAccounts)) {
-        savedAccounts = res.savedAccounts;
-        renderSavedAccounts();
-      }
-      practices = res.practices || [];
-      const validIds = new Set(practices.map(p => String(p.id)));
-      selectedIds = new Set(Array.from(selectedIds).filter(id => validIds.has(id)));
-      qs('sessionPill').classList.add('show');
-      qs('sessionLabel').textContent = `${sessionAccount.school} · ${sessionAccount.username}`;
-      qs('switchAccBtn').style.display = 'inline-flex';
-      renderPracticeGrid();
-      goStep(1);
-      showToast(`已载入 ${practices.length} 项练习`);
-    });
-
-    if (bridge.externalBanksLoaded) {
-      bridge.externalBanksLoaded.connect(raw => {
-        const res = JSON.parse(raw);
-        if (!res.ok || !Array.isArray(res.practices) || !res.practices.length) {
-          if (Array.isArray(res.errors) && res.errors.length) showToast(res.errors[0]);
-          return;
-        }
-        const existingIds = new Set(practices.map(p => String(p.id)));
-        res.practices.forEach(p => {
-          const sid = String(p.id);
-          if (!existingIds.has(sid)) {
-            practices.push(p);
-            existingIds.add(sid);
-          }
-          selectedIds.add(sid);
-        });
-        isLoggedIn = true;
-        qs('sessionPill').classList.add('show');
-        qs('sessionLabel').textContent = `${res.sourceLabel || '多平台题库'} · ${practices.length} 份`;
-        qs('switchAccBtn').style.display = 'inline-flex';
-        renderPracticeGrid();
-        goStep(1);
-        showToast(`已导入 ${res.practices.length} 份题库（合计 ${practices.length} 项）`);
-      });
-    }
-
-    bridge.filtersReady.connect(raw => {
-      const res = JSON.parse(raw);
-      const cSel = qs('chapterSel');
-      const qSel = qs('qtypeSel');
-      (res.chapters || []).forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = JSON.stringify(c);
-        opt.textContent = c.name || '未命名章节';
-        cSel.appendChild(opt);
-      });
-      (res.question_types || []).forEach(q => {
-        const opt = document.createElement('option');
-        opt.value = JSON.stringify(q);
-        opt.textContent = q.name || '未命名题型';
-        qSel.appendChild(opt);
-      });
-    });
-
-    bridge.stateChanged.connect(raw => renderStatePayload(JSON.parse(raw)));
-
-    bridge.kernelProgress.connect((pct, msg) => {
-      qs('kernelProgFill').style.width = `${pct}%`;
-      qs('kernelProgMsg').textContent = msg;
-    });
-
-    bridge.kernelDone.connect(raw => {
-      qs('dlKernelBtn').disabled = false;
-      const res = JSON.parse(raw);
-      if (res.kernels) applyKernelState(res.kernels);
-      qs('kernelProgMsg').textContent = res.ok ? res.message : (res.error || '安装失败');
-      if (res.ok) showToast(res.message);
-    });
-
-    if (bridge.windowStateChanged) {
-      bridge.windowStateChanged.connect(isMax => {
-        document.body.classList.toggle('maximized', !!isMax);
-        updateMaxIcon(!!isMax);
-      });
-    }
-  });
-}
-initBridge();
-</script>
 </body>
 </html>

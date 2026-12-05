@@ -39,6 +39,7 @@ class TaskEngine:
 
     def __init__(self):
         self._progress_callbacks: dict[int, Callable[[int, int], None]] = {}
+        self._active_tasks: dict[int, threading.Thread] = {}
         self._lock = threading.Lock()
 
     def set_progress_callback(self, task_id: int, cb: Callable[[int, int], None]):
@@ -59,8 +60,15 @@ class TaskEngine:
                 pass
 
     def run_task(self, task_id: int):
-        t = threading.Thread(target=self._run, args=(task_id,), daemon=True)
-        t.start()
+        with self._lock:
+            for tid in [k for k, th in self._active_tasks.items() if not th.is_alive()]:
+                self._active_tasks.pop(tid, None)
+            existing = self._active_tasks.get(task_id)
+            if existing is not None and existing.is_alive():
+                return
+            t = threading.Thread(target=self._run, args=(task_id,), daemon=True)
+            self._active_tasks[task_id] = t
+            t.start()
 
     def _run(self, task_id: int):
         task = get_task(task_id)
@@ -144,7 +152,7 @@ class TaskEngine:
             if task.config:
                 try:
                     p0 = Practice.from_json(task.config[0]["practice"])
-                    first_name = p0.lesson_name or p0.practice_name
+                    first_name = (p0.practice_name or p0.lesson_name) if p0.courseid == "__local_bank__" else (p0.lesson_name or p0.practice_name)
                 except Exception:
                     pass
             scope_label = safe_archive_segment(first_name or "题库导出")
@@ -223,17 +231,34 @@ class TaskEngine:
                     f"✓ 合并 A4 PDF 完成（智能防隔页={'开启' if smart_pagination else '关闭'} · 统一字号与公式比例）: {pdf_path}",
                 )
 
+            try:
+                snap_dir = Path.home() / ".cctr_export" / "task_questions"
+                snap_dir.mkdir(parents=True, exist_ok=True)
+                export_questions_to_json(
+                    all_questions,
+                    snap_dir / f"{task_id}.json",
+                    variant="withAnswersRed",
+                    title=scope_label,
+                )
+            except Exception:
+                pass
+
             update_task_status(task_id, TaskStatus.SUCCESS)
             add_log(task_id, LogLevel.INFO, "任务完成")
         except Exception as e:
             update_task_status(task_id, TaskStatus.FAILED)
             add_log(task_id, LogLevel.ERROR, f"任务失败: {e}")
         finally:
+            with self._lock:
+                self._active_tasks.pop(task_id, None)
             if client:
                 client.close()
 
     def shutdown(self):
-        pass
+        with self._lock:
+            threads = [th for th in self._active_tasks.values() if th.is_alive()]
+        for th in threads:
+            th.join(timeout=1.0)
 
 
 engine = TaskEngine()
