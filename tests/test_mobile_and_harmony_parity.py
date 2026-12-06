@@ -76,3 +76,71 @@ def test_harmonyos_next_stage_manifests_layered_icons_and_strict_arkts():
         assert not re.search(r"\bany\b", no_comments), f"ArkTS forbidden 'any' in {ef.name}"
         assert not re.search(r"\bvar\b", no_comments), f"ArkTS forbidden 'var' in {ef.name}"
         assert not re.search(r"\beval\s*\(", no_comments), f"ArkTS forbidden 'eval' in {ef.name}"
+
+    # 验证 HarmonyOS NEXT UI 全功能闭环（多选确认 / 开放题自评 / 在线编辑 / 图谱导入导出）
+    index_ets = (hm / "entry/src/main/ets/pages/Index.ets").read_text(encoding="utf-8")
+    for kw in ("确认多选答案", "✅ 我答对了", "❌ 记入待复习", "editingTopic", "新增考点", "exportFusedXlsx", "exportKnowledgeGraphJson"):
+        assert kw in index_ets, f"Missing ArkTS UI parity element: {kw}"
+
+    # 验证 Android Step 2 直达 AI 与 ViewModel 无损图谱恢复
+    and_src = ROOT / "android/app/src/main/java/com/cctr/export"
+    assert "✨ AI 备考" in (and_src / "ui/MainScreen.kt").read_text(encoding="utf-8")
+    vm_txt = (and_src / "ui/MainViewModel.kt").read_text(encoding="utf-8")
+    assert "parseKnowledgeGraphJson" in vm_txt and "exportFusedXlsx" in vm_txt
+    assert 'exportAiBundle("xlsx")' in (and_src / "ui/AiStudioScreen.kt").read_text(encoding="utf-8")
+
+
+def test_harmonyos_deflated_ooxml_import_and_knowledge_graph_live(tmp_path: Path):
+    import shutil
+    import subprocess
+    import zipfile
+    from cctr_export.core.formats import export_questions_to_xlsx
+    from cctr_export.core.models import Option, Question
+
+    node = shutil.which("node") or r"C:\Users\shawn\AppData\Local\mise\installs\node\22.23.0\node.exe"
+    if not Path(node).exists():
+        return
+
+    qs = [
+        Question(id="h1", question_type="单选题", subject_html="<p>奈奎斯特采样频率 f_s >= 2f_m。</p>", answer="A", has_options=True, options=[Option(True, "2f_m"), Option(False, "f_m")], subject_name="信号", chapter_name="", is_choice=True),
+        Question(id="h2", question_type="单选题", subject_html="<p>香农信道容量公式 C = B log2(1+S/N)。</p>", answer="B", has_options=True, options=[Option(False, "B"), Option(True, "B log2(1+S/N)")], subject_name="信号", chapter_name="", is_choice=True),
+        Question(id="h3", question_type="单选题", subject_html="<p>傅里叶变换时域卷积等于频域乘积。</p>", answer="A", has_options=True, options=[Option(True, "频域乘积"), Option(False, "频域相减")], subject_name="信号", chapter_name="", is_choice=True),
+    ]
+    xlsx_p = export_questions_to_xlsx(qs, tmp_path / "bank_deflated.xlsx", title="通信测试")
+    docx_p = tmp_path / "note.docx"
+    with zipfile.ZipFile(docx_p, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t># 采样重点</w:t></w:r></w:p><w:p><w:r><w:t>fs >= 2fm</w:t></w:r></w:p></w:body></w:document>')
+
+    stage = tmp_path / "hm_stage"
+    stage.mkdir()
+    hm_core = ROOT / "harmonyos/entry/src/main/ets/core"
+    for name in ("Models.ets", "Integrity.ets", "FormatConverter.ets", "AiKnowledgeEngine.ets"):
+        src = (hm_core / name).read_text(encoding="utf-8")
+        src = re.sub(r"from '\./([^']+)'", r"from './\1.mts'", src)
+        (stage / f"{name[:-4]}.mts").write_text(src, encoding="utf-8")
+
+    runner = stage / "verify.mts"
+    runner.write_text(
+        f"""
+import * as fs from 'node:fs';
+import assert from 'node:assert/strict';
+import {{ FormatConverter }} from './FormatConverter.mts';
+import {{ AiKnowledgeEngine }} from './AiKnowledgeEngine.mts';
+import {{ Integrity }} from './Integrity.mts';
+
+const rXlsx = FormatConverter.importFromBytes('bank_deflated.xlsx', new Uint8Array(fs.readFileSync({json.dumps(str(xlsx_p))})));
+assert.equal(rXlsx.questions.length, 3);
+const noteDocx = AiKnowledgeEngine.importNoteFromBytes('note.docx', new Uint8Array(fs.readFileSync({json.dumps(str(docx_p))})));
+assert.ok(noteDocx.rawText.includes('fs >= 2fm'));
+const topics = AiKnowledgeEngine.offlineClassifyAndFuse(rXlsx.questions, [noteDocx]);
+const kg = AiKnowledgeEngine.exportKnowledgeGraphJson('通信', topics, rXlsx.questions, [noteDocx]);
+const restored = AiKnowledgeEngine.parseKnowledgeGraphJson(Integrity.bytesToUtf8(kg));
+assert.ok(restored !== null && restored.questions.length === 3 && restored.notes.length === 1);
+const dualXlsx = AiKnowledgeEngine.exportFusedXlsx('通信', topics, rXlsx.questions);
+const entries = FormatConverter.readZipEntries(dualXlsx);
+assert.ok(entries.has('xl/worksheets/sheet1.xml') && entries.has('xl/worksheets/sheet2.xml'));
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run([node, "--experimental-strip-types", str(runner)], capture_output=True, text=True)
+    assert proc.returncode == 0, f"Node 22 verification failed:\n{proc.stderr}\n{proc.stdout}"

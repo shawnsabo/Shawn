@@ -94,6 +94,7 @@ def init_db():
                 create_time TEXT NOT NULL
             )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_logs_task_id ON logs(task_id)")
         for ddl in (
             "ALTER TABLE tasks ADD COLUMN auth_key TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE tasks ADD COLUMN output_path TEXT NOT NULL DEFAULT ''",

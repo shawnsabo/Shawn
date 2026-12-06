@@ -71,8 +71,15 @@ struct Index {
   @State aiApiKey: string = '';
   @State aiPreprocessLine: string = '等待同步或导入题库与课堂资料';
   @State aiQuizMode: boolean = false;
-  @State aiQuizPickedKey: string = ''; // JSON map snapshot trigger
+  @State aiQuizPickedKey: string = ''; // 状态刷新触发键
   private quizPickMap: Map<string, number[]> = new Map<string, number[]>();
+  private quizMultiDraftMap: Map<string, number[]> = new Map<string, number[]>();
+  private quizSelfMarkMap: Map<string, boolean> = new Map<string, boolean>();
+  @State editingTopic: boolean = false;
+  @State draftTopicName: string = '';
+  @State draftTopicImp: string = '核心高频';
+  @State draftTopicSummary: string = '';
+  @State draftTopicFormulas: string = '';
   @State tutorText: string = '';
   @State pastedReply: string = '';
   @State showPasteBox: boolean = false;
@@ -210,45 +217,124 @@ struct Index {
           fileIo.closeSync(f);
         }
         const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
-        if (toAiStudio && (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp')) {
-          const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
-          const note = new NoteItem(
-            `img_${Date.now()}_${i}`,
-            name.replace(/\.[^.]+$/, ''),
-            'image',
-            '',
-            `data:${mime};base64,${Integrity.base64Encode(bytes)}`
-          );
+        if (toAiStudio && (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp' || ext === 'bmp')) {
+          const note = AiKnowledgeEngine.importNoteFromBytes(name, bytes);
           this.aiNotes = this.aiNotes.concat([note]);
           this.updateAiPreprocess();
           continue;
         }
-        const txt = Integrity.bytesToUtf8(bytes);
-        if (toAiStudio && (ext === 'md' || ext === 'txt') && !/答案\s*[:：]/.test(txt)) {
-          const st = AiKnowledgeEngine.extractNoteStructure(txt, name.replace(/\.[^.]+$/, ''));
-          const note = new NoteItem(`nt_${Date.now()}_${i}`, st.topic, ext, AiKnowledgeEngine.cleanNoteText(txt), '', '', st.formulas, st.keyPoints, st.topic);
+        if (toAiStudio && ext === 'json') {
+          const jsonTxt = Integrity.bytesToUtf8(bytes);
+          const graph = AiKnowledgeEngine.parseKnowledgeGraphJson(jsonTxt);
+          if (graph !== null) {
+            this.aiTitle = graph.title;
+            if (graph.questions.length > 0) {
+              this.aiQuestions = graph.questions;
+            }
+            if (graph.notes.length > 0) {
+              this.aiNotes = graph.notes;
+            }
+            if (graph.topics.length > 0) {
+              this.aiTopics = graph.topics;
+            }
+            this.aiActiveTopicIdx = 0;
+            this.updateAiPreprocess();
+            this.toast(`✓ 已无损恢复知识图谱「${graph.title}」（${this.aiTopics.length} 考点）`);
+            continue;
+          }
+        }
+        if (toAiStudio && ext === 'pptx') {
+          const note = AiKnowledgeEngine.importNoteFromBytes(name, bytes);
           this.aiNotes = this.aiNotes.concat([note]);
           this.updateAiPreprocess();
-        } else {
-          const res = FormatConverter.importFromText(name, txt);
-          if (toAiStudio) {
-            this.aiTitle = res.title;
-            this.aiQuestions = this.aiQuestions.concat(res.questions);
+          this.toast(`✓ 已导入课件笔记「${note.title}」`);
+          continue;
+        }
+        if (toAiStudio && (ext === 'md' || ext === 'txt' || ext === 'docx')) {
+          const maybeBank = ext === 'docx'
+            ? FormatConverter.importFromBytes(name, bytes)
+            : FormatConverter.importFromText(name, Integrity.bytesToUtf8(bytes));
+          if (maybeBank.questions.length >= 2) {
+            this.aiTitle = maybeBank.title;
+            this.aiQuestions = this.aiQuestions.concat(maybeBank.questions);
             this.updateAiPreprocess();
             this.aiTopics = AiKnowledgeEngine.offlineClassifyAndFuse(this.aiQuestions, this.aiNotes);
+            this.toast(`✓ 已载入「${maybeBank.title}」（${maybeBank.questions.length} 题）`);
           } else {
-            const bid = this.nextBankId--;
-            this.localBanks.set(bid, res.questions);
-            const p = new PracticeItem(bid, '__local_bank__', String(bid), 'LOCAL', '本地导入', res.title, '', '', res.questions.length);
-            this.practices = this.practices.concat([p]);
-            this.selectedPracticeIds = this.selectedPracticeIds.concat([bid]);
+            const note = AiKnowledgeEngine.importNoteFromBytes(name, bytes);
+            this.aiNotes = this.aiNotes.concat([note]);
+            this.updateAiPreprocess();
+            this.toast(`✓ 已导入课堂资料「${note.title}」`);
           }
-          this.toast(`✓ 已载入「${res.title}」（${res.questions.length} 题）`);
+          continue;
         }
+        const res = FormatConverter.importFromBytes(name, bytes);
+        if (toAiStudio) {
+          this.aiTitle = res.title;
+          this.aiQuestions = this.aiQuestions.concat(res.questions);
+          this.updateAiPreprocess();
+          this.aiTopics = AiKnowledgeEngine.offlineClassifyAndFuse(this.aiQuestions, this.aiNotes);
+        } else {
+          const bid = this.nextBankId--;
+          this.localBanks.set(bid, res.questions);
+          const p = new PracticeItem(bid, '__local_bank__', String(bid), 'LOCAL', '本地导入', res.title, '', '', res.questions.length);
+          this.practices = this.practices.concat([p]);
+          this.selectedPracticeIds = this.selectedPracticeIds.concat([bid]);
+        }
+        this.toast(`✓ 已载入「${res.title}」（${res.questions.length} 题）`);
       }
     } catch (e) {
       this.toast(`✗ 导入失败：${(e as Error).message}`);
     }
+  }
+
+  private computeQuizProgressLabel(): string {
+    const _trigger = this.aiQuizPickedKey.length;
+    let done = _trigger >= 0 ? 0 : 0;
+    let right = 0;
+    for (let i = 0; i < this.aiQuestions.length; i++) {
+      const q = this.aiQuestions[i];
+      if (q.options.length > 0) {
+        const picked = this.quizPickMap.get(q.id);
+        if (picked !== undefined) {
+          done++;
+          const truth: number[] = [];
+          for (let oi = 0; oi < q.options.length; oi++) {
+            if (q.options[oi].isTrue) {
+              truth.push(oi);
+            }
+          }
+          if (picked.length === truth.length && picked.every((v: number, idx: number): boolean => v === truth[idx])) {
+            right++;
+          }
+        }
+      } else if (this.quizSelfMarkMap.has(q.id)) {
+        done++;
+        if (this.quizSelfMarkMap.get(q.id) === true) {
+          right++;
+        }
+      }
+    }
+    return `已判分 ${done}/${this.aiQuestions.length} · 正确 ${right} 题`;
+  }
+
+  private optionButtonBg(q: QuestionItem, opt: QuestionOption, oIdx: number): ResourceColor {
+    const _trigger = this.aiQuizPickedKey.length;
+    const picked = _trigger >= 0 ? this.quizPickMap.get(q.id) : undefined;
+    if (!this.aiQuizMode || picked !== undefined) {
+      if (opt.isTrue) {
+        return '#EBF7F1';
+      }
+      if (picked !== undefined && picked.includes(oIdx)) {
+        return '#FDF0EE';
+      }
+      return this.bgCard();
+    }
+    const draft = this.quizMultiDraftMap.get(q.id);
+    if (draft !== undefined && draft.includes(oIdx)) {
+      return '#EEF4FF';
+    }
+    return this.bgCard();
   }
 
   private updateAiPreprocess(): void {
@@ -588,7 +674,7 @@ struct Index {
               }, (p: PlatformPreset): string => p.key)
             }
           } else {
-            Text('通过鸿蒙系统安全文件选择器（零存储权限）导入 JSON / Markdown / TXT / Anki TSV 题库。')
+            Text('通过鸿蒙系统安全文件选择器（零存储权限）导入 Excel (.xlsx) / Word (.docx) / JSON / Markdown / TXT / Anki TSV 题库。')
               .fontSize(12)
               .fontColor(this.inkMuted())
             Button('选择题库文件导入 →')
@@ -883,7 +969,26 @@ struct Index {
                 .fontColor(this.aiQuizMode ? '#FFFFFF' : this.inkPrimary())
                 .onClick((): void => { this.aiQuizMode = true; })
               Blank()
-              Button('🎲 出变式题')
+              Button('➕ 新增考点')
+                .height(30)
+                .fontSize(11.5)
+                .backgroundColor(this.bgSoft())
+                .fontColor(this.inkPrimary())
+                .onClick((): void => {
+                  const newTp = new KnowledgeTopic(
+                    `tp_custom_${Date.now()}`,
+                    `自定义考点 ${this.aiTopics.length + 1}`,
+                    '重要掌握',
+                    '- **核心要点**：点击「编辑」补充老师课堂划重点内容。',
+                    [],
+                    [],
+                    []
+                  );
+                  this.aiTopics = this.aiTopics.concat([newTp]);
+                  this.aiActiveTopicIdx = this.aiTopics.length - 1;
+                  this.editingTopic = false;
+                })
+              Button('🎲 变式题')
                 .height(30)
                 .fontSize(11.5)
                 .backgroundColor(this.bgSoft())
@@ -901,6 +1006,27 @@ struct Index {
                 })
             }.width('100%')
 
+            if (this.aiQuizMode) {
+              Row({ space: 8 }) {
+                Text(this.computeQuizProgressLabel())
+                  .fontSize(11.5)
+                  .fontColor(this.jadeColor())
+                  .fontWeight(FontWeight.Medium)
+                Blank()
+                Button('重置刷题')
+                  .height(26)
+                  .fontSize(11)
+                  .backgroundColor(this.bgSoft())
+                  .fontColor(this.inkPrimary())
+                  .onClick((): void => {
+                    this.quizPickMap.clear();
+                    this.quizMultiDraftMap.clear();
+                    this.quizSelfMarkMap.clear();
+                    this.aiQuizPickedKey = `reset:${Date.now()}`;
+                  })
+              }.width('100%')
+            }
+
             Scroll() {
               Row({ space: 6 }) {
                 ForEach(this.aiTopics, (tp: KnowledgeTopic, idx: number) => {
@@ -911,26 +1037,72 @@ struct Index {
                     .fontColor(this.aiActiveTopicIdx === idx ? '#FFFFFF' : this.inkPrimary())
                     .onClick((): void => {
                       this.aiActiveTopicIdx = idx;
+                      this.editingTopic = false;
                       this.tutorText = '';
                     })
                 }, (tp: KnowledgeTopic): string => tp.id)
               }
             }.scrollable(ScrollDirection.Horizontal)
 
-            // 当前选中考点详情
+            // 当前选中考点详情与内联编辑器
             Column({ space: 6 }) {
-              Text(`${this.aiTopics[this.aiActiveTopicIdx].name} · ${this.aiTopics[this.aiActiveTopicIdx].importance}`)
-                .fontSize(14)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.inkPrimary())
-              Text(AiKnowledgeEngine.prettifyMathText(this.aiTopics[this.aiActiveTopicIdx].summaryMd).replace(/\*\*/g, ''))
-                .fontSize(12.5)
-                .fontColor(this.inkPrimary())
-              if (this.aiTopics[this.aiActiveTopicIdx].formulas.length > 0) {
-                Text('核心公式：' + this.aiTopics[this.aiActiveTopicIdx].formulas.join(' ； '))
-                  .fontSize(12)
-                  .fontColor(this.jadeColor())
-                  .fontWeight(FontWeight.Medium)
+              Row() {
+                Text(`${this.aiTopics[this.aiActiveTopicIdx].name} · ${this.aiTopics[this.aiActiveTopicIdx].importance}`)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.inkPrimary())
+                  .layoutWeight(1)
+                Button(this.editingTopic ? '✓ 保存' : '✏️ 编辑')
+                  .height(28)
+                  .fontSize(11)
+                  .backgroundColor(this.editingTopic ? '#1E6B4E' : this.bgCard())
+                  .fontColor(this.editingTopic ? '#FFFFFF' : this.inkPrimary())
+                  .onClick((): void => {
+                    const cur = this.aiTopics[this.aiActiveTopicIdx];
+                    if (!this.editingTopic) {
+                      this.draftTopicName = cur.name;
+                      this.draftTopicImp = cur.importance;
+                      this.draftTopicSummary = cur.summaryMd;
+                      this.draftTopicFormulas = cur.formulas.join('\n');
+                      this.editingTopic = true;
+                    } else {
+                      const nextList = this.aiTopics.slice();
+                      const lines = this.draftTopicFormulas.split('\n').map((x: string): string => x.trim()).filter((x: string): boolean => x.length > 0);
+                      nextList[this.aiActiveTopicIdx] = new KnowledgeTopic(
+                        cur.id,
+                        this.draftTopicName.trim() || cur.name,
+                        this.draftTopicImp,
+                        this.draftTopicSummary,
+                        AiKnowledgeEngine.dedupeMathFormulas(lines, 10),
+                        cur.noteIds,
+                        cur.questionIds
+                      );
+                      this.aiTopics = nextList;
+                      this.editingTopic = false;
+                      this.toast('✓ 已保存考点修订');
+                    }
+                  })
+              }.width('100%')
+
+              if (this.editingTopic) {
+                TextInput({ placeholder: '考点标题', text: this.draftTopicName })
+                  .onChange((v: string): void => { this.draftTopicName = v; })
+                TextArea({ placeholder: '考点精要（支持 Markdown）', text: this.draftTopicSummary })
+                  .height(84)
+                  .onChange((v: string): void => { this.draftTopicSummary = v; })
+                TextArea({ placeholder: '核心公式（每行一条）', text: this.draftTopicFormulas })
+                  .height(64)
+                  .onChange((v: string): void => { this.draftTopicFormulas = v; })
+              } else {
+                Text(AiKnowledgeEngine.prettifyMathText(this.aiTopics[this.aiActiveTopicIdx].summaryMd).replace(/\*\*/g, ''))
+                  .fontSize(12.5)
+                  .fontColor(this.inkPrimary())
+                if (this.aiTopics[this.aiActiveTopicIdx].formulas.length > 0) {
+                  Text('核心公式：' + this.aiTopics[this.aiActiveTopicIdx].formulas.join(' ； '))
+                    .fontSize(12)
+                    .fontColor(this.jadeColor())
+                    .fontWeight(FontWeight.Medium)
+                }
               }
             }
             .width('100%')
@@ -948,7 +1120,7 @@ struct Index {
                 .backgroundColor(this.bgSoft())
             }
 
-            // 题目卡片列表
+            // 题目卡片列表（支持单选秒判、多选复选确认、主观题自评对错）
             ForEach(
               this.aiQuestions.filter((q: QuestionItem): boolean =>
                 this.aiTopics[this.aiActiveTopicIdx].questionIds.includes(q.id)
@@ -964,7 +1136,7 @@ struct Index {
                     Button('✨ 讲透本题')
                       .height(26)
                       .fontSize(11)
-                      .backgroundColor(this.bgSoft())
+                      .backgroundColor(this.bgCard())
                       .fontColor(this.inkPrimary())
                       .onClick((): void => {
                         this.tutorText = AiKnowledgeEngine.buildOfflineTutorExplanation(q, this.aiTopics[this.aiActiveTopicIdx]);
@@ -979,21 +1151,83 @@ struct Index {
                     Button(`${String.fromCharCode(65 + oIdx)}. ${AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(opt.html))}`)
                       .width('100%')
                       .fontSize(12)
-                      .backgroundColor(
-                        (!this.aiQuizMode || (this.aiQuizPickedKey.length >= 0 && this.quizPickMap.has(q.id))) && opt.isTrue
-                          ? '#EBF7F1'
-                          : this.bgSoft()
-                      )
+                      .backgroundColor(this.optionButtonBg(q, opt, oIdx))
                       .fontColor(this.inkPrimary())
                       .onClick((): void => {
-                        if (this.aiQuizMode) {
+                        if (!this.aiQuizMode) {
+                          return;
+                        }
+                        const isMulti = q.questionType.includes('多选') || q.options.filter((x: QuestionOption): boolean => x.isTrue).length > 1;
+                        if (!isMulti) {
                           this.quizPickMap.set(q.id, [oIdx]);
                           this.aiQuizPickedKey = `${q.id}:${oIdx}:${Date.now()}`;
+                        } else if (!this.quizPickMap.has(q.id)) {
+                          const cur = (this.quizMultiDraftMap.get(q.id) || []).slice();
+                          const pos = cur.indexOf(oIdx);
+                          if (pos >= 0) {
+                            cur.splice(pos, 1);
+                          } else {
+                            cur.push(oIdx);
+                          }
+                          this.quizMultiDraftMap.set(q.id, cur);
+                          this.aiQuizPickedKey = `draft:${q.id}:${cur.join(',')}:${Date.now()}`;
                         }
                       })
                   }, (_o: QuestionOption, idx: number): string => `${q.id}_opt_${idx}`)
 
-                  if (!this.aiQuizMode || (this.aiQuizPickedKey.length >= 0 && this.quizPickMap.has(q.id))) {
+                  if (
+                    this.aiQuizMode &&
+                    q.options.length > 0 &&
+                    (q.questionType.includes('多选') || q.options.filter((x: QuestionOption): boolean => x.isTrue).length > 1) &&
+                    !(this.aiQuizPickedKey.length >= 0 && this.quizPickMap.has(q.id))
+                  ) {
+                    Button('确认多选答案')
+                      .height(30)
+                      .fontSize(11.5)
+                      .backgroundColor('#141413')
+                      .fontColor('#FFFFFF')
+                      .onClick((): void => {
+                        const draft = (this.quizMultiDraftMap.get(q.id) || []).slice().sort((a: number, b: number): number => a - b);
+                        if (draft.length > 0) {
+                          this.quizPickMap.set(q.id, draft);
+                          this.aiQuizPickedKey = `sub:${q.id}:${Date.now()}`;
+                        } else {
+                          this.toast('请先勾选至少一个选项');
+                        }
+                      })
+                  }
+
+                  if (
+                    this.aiQuizMode &&
+                    q.options.length === 0 &&
+                    !(this.aiQuizPickedKey.length >= 0 && this.quizSelfMarkMap.has(q.id))
+                  ) {
+                    Row({ space: 8 }) {
+                      Button('✅ 我答对了')
+                        .height(30)
+                        .fontSize(11.5)
+                        .backgroundColor('#EBF7F1')
+                        .fontColor('#1E6B4E')
+                        .onClick((): void => {
+                          this.quizSelfMarkMap.set(q.id, true);
+                          this.aiQuizPickedKey = `ok:${q.id}:${Date.now()}`;
+                        })
+                      Button('❌ 记入待复习')
+                        .height(30)
+                        .fontSize(11.5)
+                        .backgroundColor('#FDF0EE')
+                        .fontColor('#C83E2B')
+                        .onClick((): void => {
+                          this.quizSelfMarkMap.set(q.id, false);
+                          this.aiQuizPickedKey = `bad:${q.id}:${Date.now()}`;
+                        })
+                    }
+                  }
+
+                  if (
+                    !this.aiQuizMode ||
+                    (this.aiQuizPickedKey.length >= 0 && (this.quizPickMap.has(q.id) || this.quizSelfMarkMap.has(q.id)))
+                  ) {
                     Text(`答案：${AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.answer))}`)
                       .fontSize(12)
                       .fontWeight(FontWeight.Bold)
@@ -1009,10 +1243,11 @@ struct Index {
             )
 
             // 导出按钮组
-            Row({ space: 8 }) {
+            Flex({ wrap: FlexWrap.Wrap }) {
               Button('导出交互刷题网页 (.html)')
-                .height(36)
-                .fontSize(12)
+                .height(34)
+                .fontSize(11.5)
+                .margin({ right: 8, bottom: 8 })
                 .backgroundColor('#141413')
                 .fontColor('#FFFFFF')
                 .onClick((): void => {
@@ -1020,13 +1255,44 @@ struct Index {
                   this.saveBytesToAppAndPicker(`${Integrity.safeArchiveSegment(this.aiTitle)}_交互刷题.html`, bytes, true);
                 })
               Button('导出 Word (.docx)')
-                .height(36)
-                .fontSize(12)
+                .height(34)
+                .fontSize(11.5)
+                .margin({ right: 8, bottom: 8 })
                 .backgroundColor('#1E6B4E')
                 .fontColor('#FFFFFF')
                 .onClick((): void => {
                   const bytes = AiKnowledgeEngine.exportFusedDocx(this.aiTitle, this.aiTopics, this.aiQuestions);
                   this.saveBytesToAppAndPicker(`${Integrity.safeArchiveSegment(this.aiTitle)}_融合讲义.docx`, bytes, true);
+                })
+              Button('导出双表 Excel (.xlsx)')
+                .height(34)
+                .fontSize(11.5)
+                .margin({ right: 8, bottom: 8 })
+                .backgroundColor(this.bgSoft())
+                .fontColor(this.inkPrimary())
+                .onClick((): void => {
+                  const bytes = AiKnowledgeEngine.exportFusedXlsx(this.aiTitle, this.aiTopics, this.aiQuestions);
+                  this.saveBytesToAppAndPicker(`${Integrity.safeArchiveSegment(this.aiTitle)}_考点双表.xlsx`, bytes, true);
+                })
+              Button('导出 Markdown (.md)')
+                .height(34)
+                .fontSize(11.5)
+                .margin({ right: 8, bottom: 8 })
+                .backgroundColor(this.bgSoft())
+                .fontColor(this.inkPrimary())
+                .onClick((): void => {
+                  const bytes = AiKnowledgeEngine.exportFusedMarkdown(this.aiTitle, this.aiTopics, this.aiQuestions);
+                  this.saveBytesToAppAndPicker(`${Integrity.safeArchiveSegment(this.aiTitle)}_融合讲义.md`, bytes, true);
+                })
+              Button('导出知识图谱 (.json)')
+                .height(34)
+                .fontSize(11.5)
+                .margin({ bottom: 8 })
+                .backgroundColor(this.bgSoft())
+                .fontColor(this.inkPrimary())
+                .onClick((): void => {
+                  const bytes = AiKnowledgeEngine.exportKnowledgeGraphJson(this.aiTitle, this.aiTopics, this.aiQuestions, this.aiNotes);
+                  this.saveBytesToAppAndPicker(`${Integrity.safeArchiveSegment(this.aiTitle)}_知识图谱.json`, bytes, true);
                 })
             }
           }

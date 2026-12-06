@@ -796,6 +796,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var curQs = _state.value.aiQuestions
                 var curNotes = _state.value.aiNotes
                 var curTitle = _state.value.aiTitle
+                var restoredTopics: List<MobileKnowledgeTopic> = emptyList()
                 withContext(Dispatchers.IO) {
                     for (uri in uris) {
                         val name = queryUriDisplayName(context, uri)
@@ -807,32 +808,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             if (t.isNotBlank()) curTitle = t
                         } else if (ext == "json") {
                             val txt = String(bytes, Charsets.UTF_8)
-                            val root = runCatching { JSONObject(txt) }.getOrNull()
-                            if (root?.optString("schema") == "cctr_ai_knowledge_v1") {
-                                // 无损恢复完整知识图谱
-                                val (_, rQs) = runCatching { FormatConverter.importFromBytes(name, bytes) }.getOrElse { "" to emptyList() }
-                                val tArr = root.optJSONArray("topics") ?: JSONArray()
-                                val restoredTopics = (0 until tArr.length()).mapNotNull { i ->
-                                    val o = tArr.optJSONObject(i) ?: return@mapNotNull null
-                                    val fArr = o.optJSONArray("formulas") ?: JSONArray()
-                                    val qArr = o.optJSONArray("question_ids") ?: JSONArray()
-                                    MobileKnowledgeTopic(
-                                        id = o.optString("id", "tp_$i"),
-                                        name = o.optString("name", "考点"),
-                                        importance = o.optString("importance", "核心高频"),
-                                        summaryMd = o.optString("summary_md"),
-                                        formulas = (0 until fArr.length()).map { fArr.optString(it) },
-                                        questionIds = (0 until qArr.length()).map { qArr.optString(it) }
-                                    )
-                                }
-                                _state.update {
-                                    it.copy(
-                                        aiTitle = root.optString("title", curTitle),
-                                        aiQuestions = if (rQs.isNotEmpty()) rQs else curQs,
-                                        aiTopics = restoredTopics,
-                                        aiActiveTopicIdx = 0
-                                    )
-                                }
+                            val graph = AiKnowledgeEngine.parseKnowledgeGraphJson(txt)
+                            if (graph != null) {
+                                // 无损恢复完整知识图谱（题目 + 板书笔记 + 考点大纲），避免循环外覆盖丢题丢图
+                                curTitle = graph.title.ifBlank { curTitle }
+                                if (graph.questions.isNotEmpty()) curQs = graph.questions
+                                if (graph.notes.isNotEmpty()) curNotes = graph.notes
+                                restoredTopics = graph.topics
                                 continue
                             } else {
                                 val (t, importedQs) = FormatConverter.importFromBytes(name, bytes)
@@ -858,9 +840,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val rep = withContext(Dispatchers.Default) { AiKnowledgeEngine.analyzePreprocess(curQs, curNotes) }
-                val fused = if (curQs.isNotEmpty()) {
-                    withContext(Dispatchers.Default) { AiKnowledgeEngine.offlineClassifyAndFuse(curQs, curNotes) }
-                } else _state.value.aiTopics
+                val fused = when {
+                    restoredTopics.isNotEmpty() -> restoredTopics
+                    curQs.isNotEmpty() -> withContext(Dispatchers.Default) { AiKnowledgeEngine.offlineClassifyAndFuse(curQs, curNotes) }
+                    else -> _state.value.aiTopics
+                }
                 _state.update {
                     it.copy(
                         aiBusy = false,
@@ -868,6 +852,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         aiQuestions = curQs,
                         aiNotes = curNotes,
                         aiTopics = fused,
+                        aiActiveTopicIdx = 0,
                         aiPreprocess = rep,
                         aiStatusMsg = "✓ 导入完成：当前共 ${curQs.size} 题 · ${curNotes.size} 份课堂资料"
                     )
@@ -1169,6 +1154,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "md" -> {
                         val bytes = AiKnowledgeEngine.exportFusedMarkdown(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
                         exporter.saveRawExportBytes(bytes, s.aiTitle, "融合讲义", "md", "text/markdown", s.aiQuestions.size).name
+                    }
+                    "xlsx" -> {
+                        val bytes = AiKnowledgeEngine.exportFusedXlsx(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
+                        exporter.saveRawExportBytes(
+                            bytes, s.aiTitle, "考点双表融合", "xlsx",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            s.aiQuestions.size
+                        ).name
+                    }
+                    "tsv" -> {
+                        val bytes = AiKnowledgeEngine.exportFusedAnkiTsv(s.aiTitle, s.aiTopics, s.aiQuestions)
+                        exporter.saveRawExportBytes(bytes, s.aiTitle, "Anki记忆卡", "tsv", "text/tab-separated-values", s.aiQuestions.size).name
                     }
                     else -> {
                         val bytes = AiKnowledgeEngine.exportKnowledgeGraphJson(s.aiTitle, s.aiTopics, s.aiQuestions, s.aiNotes)

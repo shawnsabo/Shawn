@@ -632,5 +632,48 @@ def test_multi_topic_blackboard_ocr_formula_scoping_and_brand_icon():
     assert png_p is not None and png_p.stat().st_size > 10000
 
 
+def test_sparse_tfidf_index_boundary_keyphrases_and_core_dedup():
+    from cctr_export.core import exporter as exp_mod
+    from cctr_export.core import integrity as int_mod
+
+    # 1. 同一白名单数据源复用（杜绝重复定义）
+    assert int_mod.ALLOWED_IMG_HOSTS == exp_mod.ALLOWED_IMG_HOSTS
+
+    # 2. 边界对齐中文关键词提取，不出现词中截断词（如“特采样频率”“位圆内极点”）
+    phrases = ak._extract_keyphrases(
+        [
+            "关于奈奎斯特采样频率 fs >= 2fm 与防混叠低通滤波器的分析",
+            "关于帕塞瓦尔能量守恒定理与时域卷积等于频域乘积的分析",
+            "关于单位圆内极点因果稳定与差分方程传输函数的分析",
+        ]
+        * 3,
+        top_k=12,
+    )
+    assert phrases
+    assert all("特采样频率" not in p and "位圆内极点" not in p and "量守恒定理" not in p for p in phrases), phrases
+
+    # 3. 小题量无章节题目不再按“单选题/判断题”机械分组
+    small_qs = [
+        Question(id="sq1", question_type="单选题", subject_html="<p>奈奎斯特采样频率要求两倍最高频率。</p>", answer="A", has_options=False, options=[], chapter_name=""),
+        Question(id="sq2", question_type="判断题", subject_html="<p>帕塞瓦尔能量守恒定理说明时频总能量相等。</p>", answer="对", has_options=False, options=[], chapter_name=""),
+        Question(id="sq3", question_type="单选题", subject_html="<p>香农公式指出信道容量受带宽与信噪比限制。</p>", answer="B", has_options=False, options=[], chapter_name=""),
+    ]
+    small_clusters = ak._cluster_uncategorized_questions(small_qs)
+    assert "单选题" not in small_clusters and "判断题" not in small_clusters
+    assert sum(len(v) for v in small_clusters.values()) == 3
+
+    # 4. 预建稀疏倒排索引 _TfidfIndex 与 _tfidf_match_best 完全一致
+    cands = [
+        ("c1", "奈奎斯特采样", "采样频率 fs >= 2fm 防混叠滤波"),
+        ("c2", "傅里叶变换", "时域卷积对应频域乘积 能量守恒"),
+        ("c3", "香农公式", "信道容量带宽信噪比"),
+    ]
+    idx = ak._TfidfIndex(cands)
+    q = "如何确定信号不发生频谱混叠的最小采样频率"
+    assert idx.best_match(q)[0] == "c1"
+    assert ak._tfidf_match_best(q, cands)[0] == "c1"
+
+
+
 
 

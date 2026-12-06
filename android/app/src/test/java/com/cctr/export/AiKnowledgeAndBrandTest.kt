@@ -174,4 +174,82 @@ class AiKnowledgeAndBrandTest {
         val presetKeys = WebPlatformExtractor.PLATFORM_PRESETS.map { it.key }.toSet()
         assertTrue("zhihuishu" in presetKeys && "icourse163" in presetKeys)
     }
+
+    @Test
+    fun sparseTfidfKnowledgeGraphRoundtripAndFusedXlsxAnkiWork() {
+        val qs = sampleExamBank().map { it.copy(chapterName = "") } + listOf(
+            QuestionItem(
+                id = "q4",
+                questionType = "单选题",
+                subjectHtml = "<p>奈奎斯特采样频率至少为信号最高频率的两倍。</p>",
+                answer = "A",
+                hasOptions = true,
+                options = listOf(QuestionOption(true, "两倍"), QuestionOption(false, "一倍")),
+                subjectName = "信号与系统",
+                chapterName = ""
+            ),
+            QuestionItem(
+                id = "q5",
+                questionType = "单选题",
+                subjectHtml = "<p>香农公式给出加性高斯白噪声信道容量上限。</p>",
+                answer = "A",
+                hasOptions = true,
+                options = listOf(QuestionOption(true, "C = B log2(1+S/N)"), QuestionOption(false, "B^2")),
+                subjectName = "信号与系统",
+                chapterName = ""
+            ),
+            QuestionItem(
+                id = "q6",
+                questionType = "单选题",
+                subjectHtml = "<p>傅里叶变换揭示信号时域卷积与频域乘积对偶关系。</p>",
+                answer = "A",
+                hasOptions = true,
+                options = listOf(QuestionOption(true, "频域乘积"), QuestionOption(false, "频域微分")),
+                subjectName = "信号与系统",
+                chapterName = ""
+            )
+        )
+        val board = MobileNoteItem(
+            id = "nb_kg",
+            title = "板书写真",
+            sourceType = "image",
+            imageDataUri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            ocrSummary = "奈奎斯特采样与香农极限公式汇总",
+            formulas = listOf("fs >= 2fm"),
+            keyPoints = listOf("防混叠滤波"),
+            suggestedTopic = "奈奎斯特采样"
+        )
+        val idx = AiKnowledgeEngine.TfidfIndex(
+            listOf(
+                Triple("tp_a", "奈奎斯特采样", "采样频率 fs >= 2fm 防混叠"),
+                Triple("tp_b", "香农公式", "信道容量带宽信噪比")
+            )
+        )
+        assertEquals("tp_a", idx.bestMatch("最低采样频率奈奎斯特").first)
+
+        val topics = AiKnowledgeEngine.offlineClassifyAndFuse(qs, listOf(board))
+        assertTrue(topics.size >= 2)
+        assertTrue(topics.none { it.name == "单选题" || it.name == "计算题" })
+
+        val kgJson = String(AiKnowledgeEngine.exportKnowledgeGraphJson("通信期末知识图谱", topics, qs, listOf(board)), Charsets.UTF_8)
+        val restored = AiKnowledgeEngine.parseKnowledgeGraphJson(kgJson)!!
+        assertEquals("通信期末知识图谱", restored.title)
+        assertEquals(qs.size, restored.questions.size)
+        assertEquals(1, restored.notes.size)
+        assertTrue(restored.notes.first().imageDataUri.startsWith("data:image/png;base64,"))
+        assertEquals(topics.size, restored.topics.size)
+
+        val fusedXlsx = AiKnowledgeEngine.exportFusedXlsx("通信期末", topics, qs)
+        val xlsxEntries = mutableListOf<String>()
+        ZipInputStream(ByteArrayInputStream(fusedXlsx)).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                xlsxEntries.add(e.name)
+            }
+        }
+        assertTrue("xl/worksheets/sheet1.xml" in xlsxEntries && "xl/worksheets/sheet2.xml" in xlsxEntries)
+
+        val fusedTsv = String(AiKnowledgeEngine.exportFusedAnkiTsv("通信期末", topics, qs), Charsets.UTF_8)
+        assertTrue(fusedTsv.contains("#separator:tab") && fusedTsv.contains("答案："))
+    }
 }

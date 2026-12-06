@@ -20,6 +20,7 @@ from typing import Callable, Optional
 
 from .http_utils import ResilientHttpSession, sniff_image_mime
 from .integrity import (
+    ALLOWED_IMG_HOSTS,
     VERIFY_AND_SLICE_JS,
     build_export_document_html,
     safe_archive_segment,
@@ -30,17 +31,8 @@ from .kernels import detect_kernel, get_preferred_kernel, resolve_render_backend
 from .models import Option, Question
 from .process_guard import bind_background_process, terminate_process_tree
 
-_ALLOWED_REMOTE_HOSTS = (
-    r"cctrcloud\.net|cctrcloud\.com|aliyuncs\.com|alicdn\.com|tbcdn\.cn|"
-    r"chaoxing\.com|xuexitong\.com|ddfv2\.com|"
-    r"yuketang\.cn|xuetangx\.com|rainclassroom\.com|myqcloud\.com|qcloud\.com|"
-    r"icourse163\.org|126\.net|zhihuishu\.com|icve\.com\.cn|ulearning\.cn|"
-    r"ketangpai\.com|pintia\.cn|educoder\.net|bcebos\.com|myhuaweicloud\.com|"
-    r"huaweicloud\.com|ksyun\.com|volces\.com|qiniucdn\.com|clouddn\.com|"
-    r"ufileos\.com|edu\.cn"
-)
 _REMOTE_IMG_ATTR_RE = re.compile(
-    rf'(<img\b[^>]*?\bsrc\s*=\s*["\'])((?:https?:)?//(?:[a-z0-9-]+\.)*(?:{_ALLOWED_REMOTE_HOSTS})(?::(?:80|443))?/[^"\']+)(["\'])',
+    rf'(<img\b[^>]*?\bsrc\s*=\s*["\'])((?:https?:)?//(?:[a-z0-9-]+\.)*(?:{ALLOWED_IMG_HOSTS})(?::(?:80|443))?/[^"\']+)(["\'])',
     re.I,
 )
 

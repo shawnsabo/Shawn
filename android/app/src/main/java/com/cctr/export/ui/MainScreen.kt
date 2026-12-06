@@ -1365,11 +1365,16 @@ private fun PracticePickerView(vm: MainViewModel, state: MainUiState, isTablet: 
                     )
                 }
                 AtelierGhostButton(text = "返回", onClick = { vm.setWizardStep(1) })
+                AtelierGhostButton(
+                    text = "✨ AI 备考",
+                    onClick = { vm.syncWorkspaceToAiStudio() },
+                    enabled = state.selectedPracticeIds.isNotEmpty()
+                )
                 AtelierPrimaryButton(
                     text = "版式与付印 →",
                     onClick = { vm.proceedToExportSettings() },
                     enabled = state.selectedPracticeIds.isNotEmpty(),
-                    modifier = Modifier.width(136.dp)
+                    modifier = Modifier.width(126.dp)
                 )
             }
         }

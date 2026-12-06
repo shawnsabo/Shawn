@@ -93,7 +93,19 @@ def _clean_xml_text(s: object) -> str:
 def html_to_plain_text(raw: str) -> str:
     if not raw:
         return ""
-    s = str(raw).replace("\r\n", "\n").replace("\r", "\n")
+    s = raw if isinstance(raw, str) else str(raw)
+    if "<" not in s and "&" not in s:
+        if "\r" in s:
+            s = s.replace("\r\n", "\n").replace("\r", "\n")
+        if "\xa0" in s:
+            s = s.replace("\xa0", " ")
+        if "\n" not in s:
+            return s.strip()
+        joined = "\n".join(ln.strip() for ln in s.split("\n"))
+        if "\n\n\n" in joined:
+            joined = _MULTI_NL_RE.sub("\n\n", joined)
+        return joined.strip()
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
     has_img = bool(_IMG_TAG_RE.search(s))
     s = _TAG_BLOCK_RE.sub("\n", s)
     s = _IMG_TAG_RE.sub(" [图片] ", s)

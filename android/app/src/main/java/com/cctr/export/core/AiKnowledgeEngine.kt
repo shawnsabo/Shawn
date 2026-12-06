@@ -512,71 +512,185 @@ object AiKnowledgeEngine {
         }
     }
 
+    data class RestoredKnowledgeGraph(
+        val title: String,
+        val questions: List<QuestionItem>,
+        val notes: List<MobileNoteItem>,
+        val topics: List<MobileKnowledgeTopic>
+    )
+
+    class TfidfIndex(candidates: List<Triple<String, String, String>>) {
+        private val cids = mutableListOf<String>()
+        private val postings = HashMap<String, MutableList<Pair<Int, Double>>>()
+        private val idf = HashMap<String, Double>()
+        private val defaultIdf: Double
+
+        init {
+            val rawVecs = ArrayList<HashMap<String, Double>>(candidates.size)
+            val df = HashMap<String, Int>()
+            for ((cid, titleBoost, body) in candidates) {
+                val vec = HashMap<String, Double>()
+                for (t in tokenizeZh(body)) vec[t] = (vec[t] ?: 0.0) + 1.0
+                if (titleBoost.isNotEmpty()) {
+                    for (t in tokenizeZh(titleBoost)) vec[t] = (vec[t] ?: 0.0) + 2.2
+                }
+                cids.add(cid)
+                rawVecs.add(vec)
+                for (t in vec.keys) df[t] = (df[t] ?: 0) + 1
+            }
+            val nDocs = rawVecs.size.coerceAtLeast(1)
+            defaultIdf = ln((nDocs + 1.0) / 1.0) + 1.0
+            for ((tok, cnt) in df) {
+                idf[tok] = ln((nDocs + 1.0) / (cnt + 0.5)) + 1.0
+            }
+            for (docIdx in rawVecs.indices) {
+                val vec = rawVecs[docIdx]
+                if (vec.isEmpty()) continue
+                var sq = 0.0
+                val weighted = HashMap<String, Double>(vec.size)
+                for ((tok, tfVal) in vec) {
+                    val w = (1.0 + ln(tfVal)) * (idf[tok] ?: defaultIdf)
+                    weighted[tok] = w
+                    sq += w * w
+                }
+                val norm = sqrt(sq).coerceAtLeast(1e-9)
+                for ((tok, w) in weighted) {
+                    postings.getOrPut(tok) { mutableListOf() }.add(docIdx to (w / norm))
+                }
+            }
+        }
+
+        fun scoreAll(query: String): Map<String, Double> {
+            if (cids.isEmpty()) return emptyMap()
+            val qTokens = tokenizeZh(query)
+            if (qTokens.isEmpty()) return emptyMap()
+            val qTf = HashMap<String, Double>()
+            for (t in qTokens) qTf[t] = (qTf[t] ?: 0.0) + 1.0
+            var qSq = 0.0
+            val qW = HashMap<String, Double>(qTf.size)
+            for ((t, c) in qTf) {
+                val w = (1.0 + ln(c)) * (idf[t] ?: defaultIdf)
+                qW[t] = w
+                qSq += w * w
+            }
+            val qNorm = sqrt(qSq).coerceAtLeast(1e-9)
+            val dots = HashMap<Int, Double>()
+            for ((t, qw) in qW) {
+                val plist = postings[t] ?: continue
+                val qn = qw / qNorm
+                for ((docIdx, dn) in plist) {
+                    dots[docIdx] = (dots[docIdx] ?: 0.0) + qn * dn
+                }
+            }
+            val res = HashMap<String, Double>(dots.size)
+            for ((idx, sim) in dots) res[cids[idx]] = sim
+            return res
+        }
+
+        fun bestMatch(query: String): Pair<String?, Double> {
+            val scores = scoreAll(query)
+            if (scores.isEmpty()) return (cids.firstOrNull() to 0.0)
+            var bestId: String? = null
+            var bestSim = -1.0
+            for ((cid, sim) in scores) {
+                if (sim > bestSim) {
+                    bestSim = sim
+                    bestId = cid
+                }
+            }
+            return bestId to bestSim.coerceAtLeast(0.0)
+        }
+    }
+
     fun tfidfMatchBest(query: String, candidates: List<Triple<String, String, String>>): Pair<String?, Double> {
         if (candidates.isEmpty()) return null to 0.0
-        val qTokens = tokenizeZh(query)
-        if (qTokens.isEmpty()) return candidates.first().first to 0.0
-        val docs = candidates.map { (cid, titleBoost, body) ->
-            cid to (tokenizeZh(titleBoost) + tokenizeZh(titleBoost) + tokenizeZh(body))
-        }
+        return TfidfIndex(candidates).bestMatch(query)
+    }
+
+    private fun extractKeyphrases(texts: List<String>, topK: Int = 18): List<String> {
+        val funcSplitRe = Regex("(?:关于|下列|说法|正确|错误|满足|违背|决定|消除|引入|导致|混淆|结合|可知|属于|不是|具有|采用|通过|实现|进行|分析)|[的了在是和与及或把被将对为于中上下第个种类题选有而其之这那每各都也仅只就并但若则等以从到由按使让给向]+")
+        val suffixRe = Regex("(?:定理|变换|公式|协议|算法|方程|矩阵|函数|模型|分析|频率|频谱|原理|控制|容量|机制|效应|曲线|电路|响应|信号|滤波|滤波器|极点|调制)$")
+        val pureCjkRe = Regex("^[\\u4e00-\\u9fff]+$")
+        val tf = HashMap<String, Int>()
         val df = HashMap<String, Int>()
-        val nDocs = docs.size + 1
-        for ((_, toks) in docs) {
-            for (t in toks.toSet()) df[t] = (df[t] ?: 0) + 1
-        }
-        for (t in qTokens.toSet()) df[t] = (df[t] ?: 0) + 1
-        fun vec(toks: List<String>): Map<String, Double> {
-            val tf = HashMap<String, Int>()
-            for (t in toks) tf[t] = (tf[t] ?: 0) + 1
-            val out = HashMap<String, Double>()
-            for ((t, c) in tf) {
-                val idf = ln((nDocs + 1.0) / ((df[t] ?: 1) + 0.5)) + 1.0
-                out[t] = (1.0 + ln(c.toDouble())) * idf
+        val naturalSet = HashSet<String>()
+
+        for (raw in texts) {
+            if (raw.isBlank()) continue
+            val docTerms = HashSet<String>()
+            for (m in Regex("[A-Za-z][A-Za-z0-9_+-]{1,18}").findAll(raw)) {
+                val t = m.value
+                if (t.lowercase() !in STOP_WORDS) {
+                    tf[t] = (tf[t] ?: 0) + 1
+                    docTerms.add(t)
+                    naturalSet.add(t)
+                }
             }
-            return out
-        }
-        val qVec = vec(qTokens)
-        val qNorm = sqrt(qVec.values.sumOf { it * it }).coerceAtLeast(1e-9)
-        var bestId: String? = null
-        var bestSim = 0.0
-        for ((cid, dToks) in docs) {
-            if (dToks.isEmpty()) continue
-            val dVec = vec(dToks)
-            val dNorm = sqrt(dVec.values.sumOf { it * it }).coerceAtLeast(1e-9)
-            var dot = 0.0
-            for ((k, v) in qVec) {
-                dot += v * (dVec[k] ?: 0.0)
+            for (cm in Regex("[\\u4e00-\\u9fff]{2,}").findAll(raw)) {
+                for (segRaw in cm.value.split(funcSplitRe)) {
+                    val seg = segRaw.trim()
+                    if (seg.length < 2) continue
+                    if (seg.length <= 7) {
+                        if (seg !in STOP_WORDS) {
+                            tf[seg] = (tf[seg] ?: 0) + 1
+                            docTerms.add(seg)
+                            naturalSet.add(seg)
+                        }
+                    } else {
+                        for (sub in listOf(seg.take(4), seg.takeLast(4))) {
+                            if (sub.length >= 2 && sub !in STOP_WORDS) {
+                                tf[sub] = (tf[sub] ?: 0) + 1
+                                docTerms.add(sub)
+                            }
+                        }
+                    }
+                }
             }
-            val sim = dot / (qNorm * dNorm)
-            if (sim > bestSim) {
-                bestSim = sim
-                bestId = cid
-            }
+            for (t in docTerms) df[t] = (df[t] ?: 0) + 1
         }
-        return bestId to bestSim
+        val scored = tf.entries.map { (term, cnt) ->
+            val dCnt = df[term] ?: 0
+            val isCjk = pureCjkRe.matches(term)
+            val natBonus = if (term in naturalSet) 1.45 else 1.0
+            val lenBonus = if (isCjk && term.length in 3..6) 1.25 else 1.0
+            val sfxBonus = if (isCjk && suffixRe.containsMatchIn(term)) 1.35 else 1.0
+            (cnt * (1.0 + 0.35 * dCnt) * natBonus * lenBonus * sfxBonus) to term
+        }.sortedWith(compareByDescending<Pair<Double, String>> { it.first }.thenByDescending { it.second.length })
+
+        val selected = mutableListOf<String>()
+        for ((_, cand) in scored) {
+            val cl = cand.lowercase()
+            if (selected.any { s -> cl == s.lowercase() || cl in s.lowercase() || s.lowercase() in cl }) continue
+            selected.add(cand)
+            if (selected.size >= topK) break
+        }
+        return selected
     }
 
     private fun clusterUncategorizedQuestions(uncat: List<QuestionItem>): Map<String, List<QuestionItem>> {
-        if (uncat.size <= 3) return mapOf("核心综合考点" to uncat)
-        val df = HashMap<String, Int>()
-        val qTokens = uncat.map { q ->
-            q to tokenizeZh("${FormatConverter.htmlToPlainText(q.subjectHtml)} ${FormatConverter.htmlToPlainText(q.answer)}")
+        if (uncat.size <= 1) return mapOf("核心综合考点" to uncat)
+        val stemPairs = uncat.map { q ->
+            q to "${FormatConverter.htmlToPlainText(q.subjectHtml)} ${FormatConverter.htmlToPlainText(q.answer).take(60)}"
         }
-        for ((_, toks) in qTokens) {
-            for (t in toks.distinct()) {
-                if (t.length >= 2) df[t] = (df[t] ?: 0) + 1
-            }
+        val stemTexts = stemPairs.map { it.second }
+        val candidates = extractKeyphrases(stemTexts, topK = 24)
+        val minHits = if (uncat.size < 6) 1 else 2
+        val maxHits = if (uncat.size < 6) uncat.size else maxOf(3, (uncat.size * 0.55).toInt())
+        val maxAnchors = if (uncat.size < 6) 3 else 7
+        val anchors = candidates.filter { term ->
+            val tl = term.lowercase()
+            val hits = stemTexts.count { tl in it.lowercase() }
+            hits in minHits..maxHits
+        }.take(maxAnchors)
+        if (anchors.size < 2) {
+            val label = anchors.firstOrNull()?.let { "专题：$it" } ?: "核心综合考点"
+            return mapOf(label to uncat)
         }
-        val anchors = df.entries
-            .filter { it.value >= 2 && it.key.length >= 2 }
-            .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key.length })
-            .map { it.key }
-            .take(5)
-        if (anchors.size < 2) return mapOf("核心综合考点" to uncat)
+        val anchorIdx = TfidfIndex(anchors.map { Triple("专题：$it", it, it) })
         val buckets = LinkedHashMap<String, MutableList<QuestionItem>>()
-        for ((q, toks) in qTokens) {
-            val hit = anchors.firstOrNull { it in toks }
-            val key = if (hit != null) "${hit}专题" else "综合应用考点"
+        for ((q, st) in stemPairs) {
+            val (bestCid, sim) = anchorIdx.bestMatch(st)
+            val key = if (bestCid != null && sim >= 0.08) bestCid else "核心综合考点"
             buckets.getOrPut(key) { mutableListOf() }.add(q)
         }
         return buckets
@@ -586,10 +700,18 @@ object AiKnowledgeEngine {
         questions: List<QuestionItem>,
         notes: List<MobileNoteItem>
     ): List<MobileKnowledgeTopic> {
+        val qPlain = questions.associate { q ->
+            q.id to Triple(
+                FormatConverter.htmlToPlainText(q.subjectHtml),
+                FormatConverter.htmlToPlainText(q.answer),
+                FormatConverter.htmlToPlainText(q.analysisHtml)
+            )
+        }
         val allSections = notes.flatMap { splitNoteSections(it) }
         val secCandidates = allSections.mapIndexed { idx, s ->
             Triple("sec_$idx", "${s.heading} ${s.formulas.joinToString(" ")}", "${s.body} ${s.keyPoints.joinToString(" ")}")
         }
+        val secIndex = TfidfIndex(secCandidates)
         val groups = LinkedHashMap<String, MutableList<QuestionItem>>()
         val pendingUncat = mutableListOf<QuestionItem>()
         for (q in questions) {
@@ -603,15 +725,19 @@ object AiKnowledgeEngine {
 
         val stillUncat = mutableListOf<QuestionItem>()
         if (pendingUncat.isNotEmpty() && groups.isNotEmpty()) {
-            val chapCands = groups.map { (cname, gqs) ->
-                val blob = gqs.take(10).joinToString(" ") {
-                    "${FormatConverter.htmlToPlainText(it.subjectHtml).take(150)} ${FormatConverter.htmlToPlainText(it.answer).take(60)}"
+            val chapIdx = TfidfIndex(
+                groups.map { (cname, gqs) ->
+                    val blob = gqs.take(10).joinToString(" ") { gq ->
+                        val p = qPlain[gq.id]
+                        "${(p?.first ?: "").take(150)} ${(p?.second ?: "").take(60)}"
+                    }
+                    Triple(cname, cname, blob)
                 }
-                Triple(cname, cname, blob)
-            }
+            )
             for (q in pendingUncat) {
-                val qTxt = "${FormatConverter.htmlToPlainText(q.subjectHtml)} ${FormatConverter.htmlToPlainText(q.answer)} ${FormatConverter.htmlToPlainText(q.analysisHtml)}"
-                val (bestChap, sim) = tfidfMatchBest(qTxt, chapCands)
+                val p = qPlain[q.id]
+                val qTxt = "${p?.first ?: ""} ${p?.second ?: ""} ${p?.third ?: ""}"
+                val (bestChap, sim) = chapIdx.bestMatch(qTxt)
                 if (bestChap != null && sim >= 0.03) {
                     groups.getOrPut(bestChap) { mutableListOf() }.add(q)
                 } else {
@@ -623,15 +749,20 @@ object AiKnowledgeEngine {
         }
 
         val trulyUncat = mutableListOf<QuestionItem>()
-        for (q in stillUncat) {
-            val qTxt = "${FormatConverter.htmlToPlainText(q.subjectHtml)} ${FormatConverter.htmlToPlainText(q.answer)}"
-            val (bestSid, sim) = tfidfMatchBest(qTxt, secCandidates)
-            if (bestSid != null && sim >= 0.08) {
-                val sec = allSections[bestSid.removePrefix("sec_").toInt()]
-                groups.getOrPut(sec.heading.ifBlank { sec.noteTitle }) { mutableListOf() }.add(q)
-            } else {
-                trulyUncat.add(q)
+        if (stillUncat.isNotEmpty() && secCandidates.isNotEmpty()) {
+            for (q in stillUncat) {
+                val p = qPlain[q.id]
+                val qTxt = "${p?.first ?: ""} ${p?.second ?: ""} ${p?.third ?: ""}"
+                val (bestSid, sim) = secIndex.bestMatch(qTxt)
+                if (bestSid != null && sim >= 0.08) {
+                    val sec = allSections[bestSid.removePrefix("sec_").toInt()]
+                    groups.getOrPut(sec.heading.ifBlank { sec.noteTitle }) { mutableListOf() }.add(q)
+                } else {
+                    trulyUncat.add(q)
+                }
             }
+        } else {
+            trulyUncat.addAll(stillUncat)
         }
         if (trulyUncat.isNotEmpty()) {
             for ((cname, sub) in clusterUncategorizedQuestions(trulyUncat)) {
@@ -641,12 +772,14 @@ object AiKnowledgeEngine {
 
         val highThresh = if (questions.size <= 20) maxOf(4, (questions.size + 2) / 3) else maxOf(8, questions.size / 4)
         val topics = groups.entries.mapIndexed { idx, (tname, qList) ->
-            val tQuery = "$tname " + qList.take(12).joinToString(" ") {
-                "${FormatConverter.htmlToPlainText(it.subjectHtml).take(120)} ${FormatConverter.htmlToPlainText(it.answer).take(40)}"
+            val tQuery = "$tname " + qList.take(12).joinToString(" ") { gq ->
+                val p = qPlain[gq.id]
+                "${(p?.first ?: "").take(120)} ${(p?.second ?: "").take(40)}"
             }
-            val matchedSecs = allSections.filter { sec ->
+            val secScores = if (allSections.isNotEmpty()) secIndex.scoreAll(tQuery) else emptyMap()
+            val matchedSecs = allSections.filterIndexed { sIdx, sec ->
                 (sec.heading.length >= 3 && (sec.heading in tname || tname in sec.heading)) ||
-                    tfidfMatchBest(tQuery, listOf(Triple("s", "${sec.heading} ${sec.formulas.joinToString(" ")}", sec.body))).second >= 0.11
+                    (secScores["sec_$sIdx"] ?: 0.0) >= 0.11
             }
             val summaryLines = mutableListOf("本考点共汇集 **${qList.size}** 道配套真题。")
             val formulas = mutableListOf<String>()
@@ -684,16 +817,18 @@ object AiKnowledgeEngine {
 
         // 跨章节板书公式按专题二次精准路由，杜绝跨章串公式
         if (topics.size >= 2 && notes.isNotEmpty()) {
-            val qMap = questions.associateBy { it.id }
-            val topicCands = topics.map { tp ->
-                val qBlob = tp.questionIds.mapNotNull { qMap[it] }.take(10).joinToString(" ") {
-                    "${FormatConverter.htmlToPlainText(it.subjectHtml).take(140)} ${FormatConverter.htmlToPlainText(it.answer).take(60)}"
+            val topicIdx = TfidfIndex(
+                topics.map { tp ->
+                    val qBlob = tp.questionIds.take(10).joinToString(" ") { qid ->
+                        val p = qPlain[qid]
+                        "${(p?.first ?: "").take(140)} ${(p?.second ?: "").take(60)}"
+                    }
+                    Triple(tp.id, tp.name, "$qBlob ${tp.summaryMd.take(300)}")
                 }
-                Triple(tp.id, tp.name, "$qBlob ${tp.summaryMd.take(300)}")
-            }
+            )
             for (n in notes) {
                 for (nf in n.formulas) {
-                    val (bestTid, sim) = tfidfMatchBest(prettifyMathText(nf), topicCands)
+                    val (bestTid, sim) = topicIdx.bestMatch(prettifyMathText(nf))
                     if (bestTid != null && sim >= 0.05) {
                         val tIdx = topics.indexOfFirst { it.id == bestTid }
                         if (tIdx >= 0) {
@@ -889,11 +1024,10 @@ object AiKnowledgeEngine {
         // 100% 零漏题语义路由兜底
         val missing = questions.filter { it.id !in assigned }
         if (missing.isNotEmpty()) {
-            val cands = topics.map { Triple(it.id, it.name, "${it.summaryMd} ${it.formulas.joinToString(" ")}") }
+            val topicIdx = TfidfIndex(topics.map { Triple(it.id, it.name, "${it.summaryMd} ${it.formulas.joinToString(" ")}") })
             for (mq in missing) {
-                val (bestId, _) = tfidfMatchBest(
-                    "${FormatConverter.htmlToPlainText(mq.subjectHtml)} ${FormatConverter.htmlToPlainText(mq.answer)}",
-                    cands
+                val (bestId, _) = topicIdx.bestMatch(
+                    "${FormatConverter.htmlToPlainText(mq.subjectHtml)} ${FormatConverter.htmlToPlainText(mq.answer)}"
                 )
                 val tIdx = topics.indexOfFirst { it.id == bestId }.coerceAtLeast(0)
                 val cur = topics[tIdx]
@@ -1529,6 +1663,7 @@ function render(){let tot=0,right=0,done=0;document.getElementById('main').inner
                                 .put("image_data_uri", n.imageDataUri)
                                 .put("ocr_summary", n.ocrSummary)
                                 .put("formulas", JSONArray(n.formulas))
+                                .put("key_points", JSONArray(n.keyPoints))
                                 .put("suggested_topic", n.suggestedTopic)
                         )
                     }
@@ -1547,6 +1682,7 @@ function render(){let tot=0,right=0,done=0;document.getElementById('main').inner
                                 .put("subject_name", q.subjectName)
                                 .put("chapter_name", q.chapterName)
                                 .put("analysis_html", q.analysisHtml)
+                                .put("is_choice", q.isChoice)
                                 .put(
                                     "options",
                                     JSONArray().apply {
@@ -1561,5 +1697,158 @@ function render(){let tot=0,right=0,done=0;document.getElementById('main').inner
             )
         }
         return root.toString(2).toByteArray(Charsets.UTF_8)
+    }
+
+    fun parseKnowledgeGraphJson(jsonText: String): RestoredKnowledgeGraph? {
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+        if (root.optString("schema") != "cctr_ai_knowledge_v1") return null
+        val graphTitle = root.optString("title", "AI 知识图谱").ifBlank { "AI 知识图谱" }
+        val (_, restoredQs) = runCatching {
+            FormatConverter.importFromBytes("$graphTitle.json", jsonText.toByteArray(Charsets.UTF_8))
+        }.getOrElse { graphTitle to emptyList() }
+
+        val nArr = root.optJSONArray("notes") ?: JSONArray()
+        val restoredNotes = (0 until nArr.length()).mapNotNull { i ->
+            val o = nArr.optJSONObject(i) ?: return@mapNotNull null
+            val fArr = o.optJSONArray("formulas") ?: JSONArray()
+            val kpArr = o.optJSONArray("key_points") ?: JSONArray()
+            MobileNoteItem(
+                id = o.optString("id", "note_$i"),
+                title = o.optString("title", "课堂笔记"),
+                sourceType = o.optString("source_type", "md"),
+                rawText = o.optString("raw_text"),
+                imageDataUri = o.optString("image_data_uri"),
+                ocrSummary = o.optString("ocr_summary"),
+                formulas = (0 until fArr.length()).mapNotNull { idx -> fArr.optString(idx).takeIf { it.isNotBlank() } },
+                keyPoints = (0 until kpArr.length()).mapNotNull { idx -> kpArr.optString(idx).takeIf { it.isNotBlank() } },
+                suggestedTopic = o.optString("suggested_topic")
+            )
+        }
+
+        val tArr = root.optJSONArray("topics") ?: JSONArray()
+        val restoredTopics = (0 until tArr.length()).mapNotNull { i ->
+            val o = tArr.optJSONObject(i) ?: return@mapNotNull null
+            val fArr = o.optJSONArray("formulas") ?: JSONArray()
+            val nidArr = o.optJSONArray("note_ids") ?: JSONArray()
+            val qArr = o.optJSONArray("question_ids") ?: JSONArray()
+            MobileKnowledgeTopic(
+                id = o.optString("id", "tp_$i"),
+                name = o.optString("name", "考点"),
+                importance = o.optString("importance", "核心高频"),
+                summaryMd = o.optString("summary_md"),
+                formulas = (0 until fArr.length()).mapNotNull { idx -> fArr.optString(idx).takeIf { it.isNotBlank() } },
+                noteIds = (0 until nidArr.length()).mapNotNull { idx -> nidArr.optString(idx).takeIf { it.isNotBlank() } },
+                questionIds = (0 until qArr.length()).mapNotNull { idx -> qArr.optString(idx).takeIf { it.isNotBlank() } }
+            )
+        }
+        return RestoredKnowledgeGraph(
+            title = graphTitle,
+            questions = restoredQs,
+            notes = restoredNotes,
+            topics = restoredTopics
+        )
+    }
+
+    private fun buildSheetRowsXml(rows: List<List<String>>): String {
+        val sb = StringBuilder()
+        rows.forEachIndexed { r0, row ->
+            val rIdx = r0 + 1
+            sb.append("<row r=\"$rIdx\">")
+            row.forEachIndexed { cIdx, cell ->
+                if (cell.isNotEmpty()) {
+                    val ref = "${FormatConverter.colIndexToLetters(cIdx)}$rIdx"
+                    val styleAttr = if (rIdx == 1) " s=\"1\"" else ""
+                    sb.append("<c r=\"$ref\" t=\"inlineStr\"$styleAttr><is><t xml:space=\"preserve\">${FormatConverter.escapeXml(cell)}</t></is></c>")
+                }
+            }
+            sb.append("</row>")
+        }
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>$sb</sheetData></worksheet>"
+    }
+
+    fun exportFusedXlsx(
+        title: String,
+        topics: List<MobileKnowledgeTopic>,
+        questions: List<QuestionItem>,
+        variant: AnswerVariant = AnswerVariant.WITH_ANSWERS_RED
+    ): ByteArray {
+        val qMap = questions.associateBy { it.id }
+        val hideAns = (variant == AnswerVariant.WITHOUT_ANSWERS)
+        val sheet1Rows = mutableListOf(listOf("序号", "核心考点", "重要度", "考点笔记精要", "核心公式与结论", "关联题数"))
+        val sheet2Rows = mutableListOf(listOf("所属考点", "题型", "题干", "选项A", "选项B", "选项C", "选项D", "答案", "解析"))
+
+        topics.forEachIndexed { idx, tp ->
+            sheet1Rows.add(
+                listOf(
+                    (idx + 1).toString(),
+                    tp.name,
+                    tp.importance,
+                    prettifyMathText(tp.summaryMd).replace("**", "").take(1200),
+                    tp.formulas.joinToString(" ； "),
+                    tp.questionIds.size.toString()
+                )
+            )
+            tp.questionIds.mapNotNull { qMap[it] }.forEach { q ->
+                val optCells = List(4) { oi -> if (oi < q.options.size) prettifyMathText(FormatConverter.htmlToPlainText(q.options[oi].html)) else "" }
+                sheet2Rows.add(
+                    listOf(tp.name, q.questionType, prettifyMathText(FormatConverter.htmlToPlainText(q.subjectHtml))) +
+                        optCells +
+                        listOf(
+                            if (hideAns) "" else prettifyMathText(FormatConverter.htmlToPlainText(q.answer)),
+                            if (hideAns) "" else prettifyMathText(FormatConverter.htmlToPlainText(q.analysisHtml))
+                        )
+                )
+            }
+        }
+
+        val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"""
+        val rootRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"""
+        val workbookXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="考点精要总览" sheetId="1" r:id="rId1"/><sheet name="分考点配套题库" sheetId="2" r:id="rId2"/></sheets></workbook>"""
+        val wbRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"""
+        val stylesXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Microsoft YaHei"/></font><font><b/><sz val="11"/><name val="Microsoft YaHei"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF4F3EF"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>"""
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            fun put(name: String, content: String) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            put("[Content_Types].xml", contentTypes)
+            put("_rels/.rels", rootRels)
+            put("xl/workbook.xml", workbookXml)
+            put("xl/_rels/workbook.rels", wbRels)
+            put("xl/styles.xml", stylesXml)
+            put("xl/worksheets/sheet1.xml", buildSheetRowsXml(sheet1Rows))
+            put("xl/worksheets/sheet2.xml", buildSheetRowsXml(sheet2Rows))
+        }
+        return baos.toByteArray()
+    }
+
+    fun exportFusedAnkiTsv(
+        title: String,
+        topics: List<MobileKnowledgeTopic>,
+        questions: List<QuestionItem>
+    ): ByteArray {
+        val qMap = questions.associateBy { it.id }
+        val cleanDeck = title.replace(Regex("[\\t\\r\\n]"), " ").trim().ifBlank { "知卷AI备考" }
+        val sb = StringBuilder("#separator:tab\n#html:true\n#deck:$cleanDeck\n#tags column:3\n")
+        fun flat(s: String) = prettifyMathText(s).replace("\t", "  ").replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
+        topics.forEach { tp ->
+            val fText = if (tp.formulas.isNotEmpty()) "<br><b>核心公式：</b>${flat(tp.formulas.joinToString(" ； "))}" else ""
+            val tag = tp.name.replace(Regex("\\s+"), "_")
+            tp.questionIds.mapNotNull { qMap[it] }.forEach { q ->
+                val opts = q.options.mapIndexed { idx, o -> "${'A' + idx}. ${flat(FormatConverter.htmlToPlainText(o.html))}" }.joinToString("<br>")
+                val front = "<b>[${flat(tp.name)} · ${q.questionType}]</b><br>${flat(FormatConverter.htmlToPlainText(q.subjectHtml))}${if (opts.isNotEmpty()) "<br><br>$opts" else ""}"
+                val back = "<b>答案：</b>${flat(FormatConverter.htmlToPlainText(q.answer))}${if (q.analysisHtml.isNotBlank()) "<br><b>解析：</b>${flat(FormatConverter.htmlToPlainText(q.analysisHtml))}" else ""}$fText"
+                sb.append(front).append('\t').append(back).append('\t').append(tag).append('\n')
+            }
+        }
+        return sb.toString().toByteArray(Charsets.UTF_8)
     }
 }

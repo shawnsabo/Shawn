@@ -20,7 +20,7 @@ _IMG_SRC_DATA_RE = re.compile(
     r"^data:image/(?:png|jpe?g|gif|webp|bmp|svg\+xml|x-icon|ico|tiff|avif|apng)(?:;[^,]*)?,",
     re.I,
 )
-_ALLOWED_IMG_HOSTS = (
+ALLOWED_IMG_HOSTS = (
     r"cctrcloud\.net|cctrcloud\.com|aliyuncs\.com|alicdn\.com|tbcdn\.cn|"
     r"chaoxing\.com|xuexitong\.com|ddfv2\.com|"
     r"yuketang\.cn|xuetangx\.com|rainclassroom\.com|myqcloud\.com|qcloud\.com|"
@@ -29,6 +29,7 @@ _ALLOWED_IMG_HOSTS = (
     r"huaweicloud\.com|ksyun\.com|volces\.com|qiniucdn\.com|clouddn\.com|"
     r"ufileos\.com|edu\.cn"
 )
+_ALLOWED_IMG_HOSTS = ALLOWED_IMG_HOSTS
 _IMG_SRC_HTTPS_RE = re.compile(
     rf"^(?:https?:)?//(?:[a-z0-9-]+\.)*(?:{_ALLOWED_IMG_HOSTS})(?::(?:80|443))?(?:/|[?#]|$)",
     re.I,

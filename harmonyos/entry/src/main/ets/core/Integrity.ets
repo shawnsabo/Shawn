@@ -108,6 +108,13 @@ export class Integrity {
     if (!raw) {
       return '';
     }
+    if (!raw.includes('<') && !raw.includes('&')) {
+      const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      if (!normalized.includes('\n')) {
+        return normalized.trim();
+      }
+      return normalized.split('\n').map((ln: string): string => ln.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    }
     const hasImg = /<img\b[^>]*>/i.test(raw);
     const stripped = raw
       .replace(/\r\n/g, '\n')

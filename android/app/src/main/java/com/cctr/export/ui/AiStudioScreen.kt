@@ -591,9 +591,11 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                     ) {
                         AiActionChip("📄 导出融合 A4 PDF", primary = true) { vm.exportAiBundle("pdf") }
                         AiActionChip("📝 导出可编辑 Word (.docx)") { vm.exportAiBundle("docx") }
+                        AiActionChip("📊 导出双表 Excel (.xlsx)") { vm.exportAiBundle("xlsx") }
+                        AiActionChip("🗂 导出 Anki 记忆卡 (.tsv)") { vm.exportAiBundle("tsv") }
                         AiActionChip("🌐 导出离线交互刷题网页 (.html)") { vm.exportAiBundle("html") }
                         AiActionChip("📓 导出 Markdown (.md)") { vm.exportAiBundle("md") }
-                        AiActionChip("🗂 导出知识图谱 (.json)") { vm.exportAiBundle("json") }
+                        AiActionChip("🧩 导出知识图谱 (.json)") { vm.exportAiBundle("json") }
                     }
                 }
             }

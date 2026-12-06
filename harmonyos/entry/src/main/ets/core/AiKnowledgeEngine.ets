@@ -89,6 +89,157 @@ export class NoteStruct {
   }
 }
 
+export class RestoredGraph {
+  title: string = '';
+  questions: QuestionItem[] = [];
+  notes: NoteItem[] = [];
+  topics: KnowledgeTopic[] = [];
+
+  constructor(title: string, questions: QuestionItem[], notes: NoteItem[], topics: KnowledgeTopic[]) {
+    this.title = title;
+    this.questions = questions;
+    this.notes = notes;
+    this.topics = topics;
+  }
+}
+
+class PlainTriple {
+  stem: string = '';
+  answer: string = '';
+  analysis: string = '';
+
+  constructor(stem: string, answer: string, analysis: string) {
+    this.stem = stem;
+    this.answer = answer;
+    this.analysis = analysis;
+  }
+}
+
+class PostingItem {
+  docIdx: number = 0;
+  weight: number = 0;
+
+  constructor(docIdx: number, weight: number) {
+    this.docIdx = docIdx;
+    this.weight = weight;
+  }
+}
+
+export class TfidfIndex {
+  private cids: string[] = [];
+  private postings: Map<string, PostingItem[]> = new Map<string, PostingItem[]>();
+  private idf: Map<string, number> = new Map<string, number>();
+  private defaultIdf: number = 1.0;
+
+  constructor(candidates: CandidateDoc[]) {
+    const rawVecs: Map<string, number>[] = [];
+    const df = new Map<string, number>();
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      const vec = new Map<string, number>();
+      const bToks = AiKnowledgeEngine.tokenizeZh(c.body);
+      for (let k = 0; k < bToks.length; k++) {
+        const tk = bToks[k];
+        vec.set(tk, (vec.get(tk) ?? 0) + 1.0);
+      }
+      if (c.titleBoost.length > 0) {
+        const tToks = AiKnowledgeEngine.tokenizeZh(c.titleBoost);
+        for (let k = 0; k < tToks.length; k++) {
+          const tk = tToks[k];
+          vec.set(tk, (vec.get(tk) ?? 0) + 2.2);
+        }
+      }
+      this.cids.push(c.id);
+      rawVecs.push(vec);
+      vec.forEach((_v: number, tk: string): void => {
+        df.set(tk, (df.get(tk) ?? 0) + 1);
+      });
+    }
+    const nDocs = Math.max(1, rawVecs.length);
+    this.defaultIdf = Math.log((nDocs + 1.0) / 1.0) + 1.0;
+    df.forEach((cnt: number, tok: string): void => {
+      this.idf.set(tok, Math.log((nDocs + 1.0) / (cnt + 0.5)) + 1.0);
+    });
+    for (let dIdx = 0; dIdx < rawVecs.length; dIdx++) {
+      const vec = rawVecs[dIdx];
+      if (vec.size === 0) {
+        continue;
+      }
+      let sq = 0;
+      const weighted = new Map<string, number>();
+      vec.forEach((tfVal: number, tok: string): void => {
+        const w = (1.0 + Math.log(tfVal)) * (this.idf.get(tok) ?? this.defaultIdf);
+        weighted.set(tok, w);
+        sq += w * w;
+      });
+      const norm = Math.max(1e-9, Math.sqrt(sq));
+      weighted.forEach((w: number, tok: string): void => {
+        const plist = this.postings.get(tok) || [];
+        plist.push(new PostingItem(dIdx, w / norm));
+        this.postings.set(tok, plist);
+      });
+    }
+  }
+
+  scoreAll(query: string): Map<string, number> {
+    const res = new Map<string, number>();
+    if (this.cids.length === 0) {
+      return res;
+    }
+    const qTokens = AiKnowledgeEngine.tokenizeZh(query);
+    if (qTokens.length === 0) {
+      return res;
+    }
+    const qTf = new Map<string, number>();
+    for (let i = 0; i < qTokens.length; i++) {
+      qTf.set(qTokens[i], (qTf.get(qTokens[i]) ?? 0) + 1.0);
+    }
+    let qSq = 0;
+    const qW = new Map<string, number>();
+    qTf.forEach((cnt: number, tok: string): void => {
+      const w = (1.0 + Math.log(cnt)) * (this.idf.get(tok) ?? this.defaultIdf);
+      qW.set(tok, w);
+      qSq += w * w;
+    });
+    const qNorm = Math.max(1e-9, Math.sqrt(qSq));
+    const dots = new Map<number, number>();
+    qW.forEach((qw: number, tok: string): void => {
+      const plist = this.postings.get(tok);
+      if (!plist) {
+        return;
+      }
+      const qn = qw / qNorm;
+      for (let i = 0; i < plist.length; i++) {
+        const p = plist[i];
+        dots.set(p.docIdx, (dots.get(p.docIdx) ?? 0) + qn * p.weight);
+      }
+    });
+    dots.forEach((sim: number, idx: number): void => {
+      res.set(this.cids[idx], sim);
+    });
+    return res;
+  }
+
+  bestMatch(query: string): MatchScore {
+    if (this.cids.length === 0) {
+      return new MatchScore('', 0);
+    }
+    const scores = this.scoreAll(query);
+    if (scores.size === 0) {
+      return new MatchScore(this.cids[0], 0);
+    }
+    let bestId = this.cids[0];
+    let bestSim = -1;
+    scores.forEach((sim: number, cid: string): void => {
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestId = cid;
+      }
+    });
+    return new MatchScore(bestId, Math.max(0, bestSim));
+  }
+}
+
 export class AiKnowledgeEngine {
   static readonly SCENARIOS: AiScenarioSpec[] = [
     new AiScenarioSpec(
@@ -358,6 +509,59 @@ export class AiKnowledgeEngine {
     return new NoteStruct(topic, AiKnowledgeEngine.dedupeMathFormulas(formulas, 8), keyPoints);
   }
 
+  static importNoteFromBytes(fileName: string, bytes: Uint8Array): NoteItem {
+    const ext = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.') + 1).toLowerCase() : '';
+    const baseTitle = fileName.replace(/\.[^.]+$/, '') || '课堂笔记';
+    const nid = `nt_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    if (ext === 'png' || ext === 'jpg' || ext === 'jpeg' || ext === 'webp' || ext === 'bmp') {
+      const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
+      return new NoteItem(nid, baseTitle, 'image', '', `data:${mime};base64,${Integrity.base64Encode(bytes)}`, '', [], [], baseTitle);
+    }
+    let raw = '';
+    if (ext === 'docx') {
+      const entries = FormatConverter.readZipEntries(bytes);
+      const doc = entries.get('word/document.xml');
+      if (doc) {
+        raw = FormatConverter.extractDocxParagraphs(Integrity.bytesToUtf8(doc));
+      }
+    } else if (ext === 'pptx') {
+      const entries = FormatConverter.readZipEntries(bytes);
+      const slideNames: string[] = [];
+      entries.forEach((_v: Uint8Array, k: string): void => {
+        if (/^ppt\/slides\/slide\d+\.xml$/i.test(k)) {
+          slideNames.push(k);
+        }
+      });
+      slideNames.sort((a: string, b: string): number => {
+        const na = Number((a.match(/slide(\d+)\.xml/i) || ['', '0'])[1]);
+        const nb = Number((b.match(/slide(\d+)\.xml/i) || ['', '0'])[1]);
+        return na - nb;
+      });
+      const slideLines: string[] = [];
+      for (let i = 0; i < slideNames.length; i++) {
+        const sb = entries.get(slideNames[i]);
+        if (!sb) {
+          continue;
+        }
+        const xml = Integrity.bytesToUtf8(sb);
+        const runs = xml.match(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g) || [];
+        let txt = '';
+        for (let r = 0; r < runs.length; r++) {
+          txt += FormatConverter.unescapeXml(runs[r].replace(/^<a:t\b[^>]*>|<\/a:t>$/g, '')) + ' ';
+        }
+        if (txt.trim().length > 0) {
+          slideLines.push(`[幻灯片 ${i + 1}] ${txt.trim()}`);
+        }
+      }
+      raw = slideLines.join('\n');
+    } else {
+      raw = Integrity.bytesToUtf8(bytes);
+    }
+    const cleaned = AiKnowledgeEngine.cleanNoteText(raw);
+    const st = AiKnowledgeEngine.extractNoteStructure(cleaned, baseTitle);
+    return new NoteItem(nid, st.topic || baseTitle, ext || 'md', cleaned, '', '', st.formulas, st.keyPoints, st.topic);
+  }
+
   // ── 3. 中文分词、3-Shingle 查重、分节隔离与 TF-IDF 语义融合 ─────────────
 
   static tokenizeZh(text: string): string[] {
@@ -573,76 +777,158 @@ export class AiKnowledgeEngine {
     if (candidates.length === 0) {
       return new MatchScore('', 0);
     }
-    const qTokens = AiKnowledgeEngine.tokenizeZh(query);
-    if (qTokens.length === 0) {
-      return new MatchScore(candidates[0].id, 0);
-    }
-    const docTokens: [string, string[]][] = [];
+    return new TfidfIndex(candidates).bestMatch(query);
+  }
+
+  private static extractKeyphrases(texts: string[], topK: number = 18): string[] {
+    const funcSplitRe = /(?:关于|下列|说法|正确|错误|满足|违背|决定|消除|引入|导致|混淆|结合|可知|属于|不是|具有|采用|通过|实现|进行|分析)|[的了在是和与及或把被将对为于中上下第个种类题选有而其之这那每各都也仅只就并但若则等以从到由按使让给向]+/;
+    const suffixRe = /(?:定理|变换|公式|协议|算法|方程|矩阵|函数|模型|分析|频率|频谱|原理|控制|容量|机制|效应|曲线|电路|响应|信号|滤波|滤波器|极点|调制)$/;
+    const pureCjkRe = /^[\u4e00-\u9fff]+$/;
+    const tf = new Map<string, number>();
     const df = new Map<string, number>();
-    for (let i = 0; i < candidates.length; i++) {
-      const c = candidates[i];
-      const bt = AiKnowledgeEngine.tokenizeZh(c.titleBoost);
-      const toks = bt.concat(bt).concat(AiKnowledgeEngine.tokenizeZh(c.body));
-      docTokens.push([c.id, toks]);
-      const uniq = new Set<string>(toks);
-      uniq.forEach((t: string): void => {
-        df.set(t, (df.get(t) ?? 0) + 1);
-      });
-    }
-    const qUniq = new Set<string>(qTokens);
-    qUniq.forEach((t: string): void => {
-      df.set(t, (df.get(t) ?? 0) + 1);
-    });
-    const nDocs = candidates.length + 1;
+    const naturalSet = new Set<string>();
 
-    const buildVec = (toks: string[]): Map<string, number> => {
-      const tf = new Map<string, number>();
-      for (let i = 0; i < toks.length; i++) {
-        tf.set(toks[i], (tf.get(toks[i]) ?? 0) + 1);
-      }
-      const vec = new Map<string, number>();
-      tf.forEach((cnt: number, term: string): void => {
-        const idf = Math.log((nDocs + 1.0) / ((df.get(term) ?? 1) + 0.5)) + 1.0;
-        vec.set(term, (1.0 + Math.log(cnt)) * idf);
-      });
-      return vec;
-    };
-
-    const qVec = buildVec(qTokens);
-    let qSq = 0;
-    qVec.forEach((v: number): void => {
-      qSq += v * v;
-    });
-    const qNorm = Math.max(1e-9, Math.sqrt(qSq));
-
-    let bestId = '';
-    let bestSim = 0;
-    for (let i = 0; i < docTokens.length; i++) {
-      const cid = docTokens[i][0];
-      const toks = docTokens[i][1];
-      if (toks.length === 0) {
+    for (let ti = 0; ti < texts.length; ti++) {
+      const raw = texts[ti];
+      if (!raw || raw.trim().length === 0) {
         continue;
       }
-      const dVec = buildVec(toks);
-      let dSq = 0;
-      dVec.forEach((v: number): void => {
-        dSq += v * v;
+      const docTerms = new Set<string>();
+      const enMatches = raw.match(/[A-Za-z][A-Za-z0-9_+-]{1,18}/g) || [];
+      for (let i = 0; i < enMatches.length; i++) {
+        const term = enMatches[i];
+        if (!STOP_WORDS.has(term.toLowerCase())) {
+          tf.set(term, (tf.get(term) ?? 0) + 1);
+          docTerms.add(term);
+          naturalSet.add(term);
+        }
+      }
+      const cjkChunks = raw.match(/[\u4e00-\u9fff]{2,}/g) || [];
+      for (let ci = 0; ci < cjkChunks.length; ci++) {
+        const segs = cjkChunks[ci].split(funcSplitRe);
+        for (let si = 0; si < segs.length; si++) {
+          const seg = segs[si].trim();
+          if (seg.length < 2) {
+            continue;
+          }
+          if (seg.length <= 7) {
+            if (!STOP_WORDS.has(seg)) {
+              tf.set(seg, (tf.get(seg) ?? 0) + 1);
+              docTerms.add(seg);
+              naturalSet.add(seg);
+            }
+          } else {
+            const subs: string[] = [seg.slice(0, 4), seg.slice(seg.length - 4)];
+            for (let k = 0; k < subs.length; k++) {
+              const sub = subs[k];
+              if (sub.length >= 2 && !STOP_WORDS.has(sub)) {
+                tf.set(sub, (tf.get(sub) ?? 0) + 1);
+                docTerms.add(sub);
+              }
+            }
+          }
+        }
+      }
+      docTerms.forEach((dt: string): void => {
+        df.set(dt, (df.get(dt) ?? 0) + 1);
       });
-      const dNorm = Math.max(1e-9, Math.sqrt(dSq));
-      let dot = 0;
-      qVec.forEach((qv: number, term: string): void => {
-        dot += qv * (dVec.get(term) ?? 0);
-      });
-      const sim = dot / (qNorm * dNorm);
-      if (sim > bestSim) {
-        bestSim = sim;
-        bestId = cid;
+    }
+
+    const scored: [number, string][] = [];
+    tf.forEach((cnt: number, term: string): void => {
+      const dCnt = df.get(term) ?? 0;
+      const isCjk = pureCjkRe.test(term);
+      const natBonus = naturalSet.has(term) ? 1.45 : 1.0;
+      const lenBonus = isCjk && term.length >= 3 && term.length <= 6 ? 1.25 : 1.0;
+      const sfxBonus = isCjk && suffixRe.test(term) ? 1.35 : 1.0;
+      scored.push([cnt * (1.0 + 0.35 * dCnt) * natBonus * lenBonus * sfxBonus, term]);
+    });
+    scored.sort((a: [number, string], b: [number, string]): number =>
+      b[0] !== a[0] ? b[0] - a[0] : b[1].length - a[1].length
+    );
+
+    const selected: string[] = [];
+    for (let i = 0; i < scored.length; i++) {
+      const cand = scored[i][1];
+      const cl = cand.toLowerCase();
+      let dup = false;
+      for (let k = 0; k < selected.length; k++) {
+        const sl = selected[k].toLowerCase();
+        if (cl === sl || cl.includes(sl) || sl.includes(cl)) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        selected.push(cand);
+        if (selected.length >= topK) {
+          break;
+        }
       }
     }
-    return new MatchScore(bestId, bestSim);
+    return selected;
+  }
+
+  private static clusterUncategorizedQuestions(uncat: QuestionItem[], qPlain: Map<string, PlainTriple>): Map<string, QuestionItem[]> {
+    const out = new Map<string, QuestionItem[]>();
+    if (uncat.length <= 1) {
+      out.set('核心综合考点', uncat);
+      return out;
+    }
+    const stemTexts: string[] = [];
+    for (let i = 0; i < uncat.length; i++) {
+      const p = qPlain.get(uncat[i].id);
+      stemTexts.push(p ? `${p.stem} ${p.answer.slice(0, 60)}` : Integrity.htmlToPlainText(uncat[i].subjectHtml));
+    }
+    const candidates = AiKnowledgeEngine.extractKeyphrases(stemTexts, 24);
+    const minHits = uncat.length < 6 ? 1 : 2;
+    const maxHits = uncat.length < 6 ? uncat.length : Math.max(3, Math.floor(uncat.length * 0.55));
+    const maxAnchors = uncat.length < 6 ? 3 : 7;
+    const anchors: string[] = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const tl = candidates[i].toLowerCase();
+      let hits = 0;
+      for (let k = 0; k < stemTexts.length; k++) {
+        if (stemTexts[k].toLowerCase().includes(tl)) {
+          hits++;
+        }
+      }
+      if (hits >= minHits && hits <= maxHits) {
+        anchors.push(candidates[i]);
+        if (anchors.length >= maxAnchors) {
+          break;
+        }
+      }
+    }
+    if (anchors.length < 2) {
+      out.set(anchors.length === 1 ? `专题：${anchors[0]}` : '核心综合考点', uncat);
+      return out;
+    }
+    const anchorIdx = new TfidfIndex(anchors.map((a: string): CandidateDoc => new CandidateDoc(`专题：${a}`, a, a)));
+    for (let i = 0; i < uncat.length; i++) {
+      const m = anchorIdx.bestMatch(stemTexts[i]);
+      const key = m.bestId.length > 0 && m.score >= 0.08 ? m.bestId : '核心综合考点';
+      const list = out.get(key) || [];
+      list.push(uncat[i]);
+      out.set(key, list);
+    }
+    return out;
   }
 
   static offlineClassifyAndFuse(questions: QuestionItem[], notes: NoteItem[]): KnowledgeTopic[] {
+    const qPlain = new Map<string, PlainTriple>();
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      qPlain.set(
+        q.id,
+        new PlainTriple(
+          Integrity.htmlToPlainText(q.subjectHtml),
+          Integrity.htmlToPlainText(q.answer),
+          Integrity.htmlToPlainText(q.analysisHtml)
+        )
+      );
+    }
+
     const allSections: NoteSection[] = [];
     for (let i = 0; i < notes.length; i++) {
       const secs = AiKnowledgeEngine.splitNoteSections(notes[i]);
@@ -650,8 +936,10 @@ export class AiKnowledgeEngine {
         allSections.push(secs[k]);
       }
     }
-    const secCands: CandidateDoc[] = allSections.map((s: NoteSection, idx: number): CandidateDoc =>
-      new CandidateDoc(`sec_${idx}`, `${s.heading} ${s.formulas.join(' ')}`, `${s.body} ${s.keyPoints.join(' ')}`)
+    const secIndex = new TfidfIndex(
+      allSections.map((s: NoteSection, idx: number): CandidateDoc =>
+        new CandidateDoc(`sec_${idx}`, `${s.heading} ${s.formulas.join(' ')}`, `${s.body} ${s.keyPoints.join(' ')}`)
+      )
     );
 
     const groups = new Map<string, QuestionItem[]>();
@@ -673,16 +961,18 @@ export class AiKnowledgeEngine {
       const chapCands: CandidateDoc[] = [];
       groups.forEach((gqs: QuestionItem[], cname: string): void => {
         const blob = gqs.slice(0, 10)
-          .map((x: QuestionItem): string => `${Integrity.htmlToPlainText(x.subjectHtml)} ${Integrity.htmlToPlainText(x.answer)}`)
+          .map((x: QuestionItem): string => {
+            const p = qPlain.get(x.id);
+            return p ? `${p.stem.slice(0, 150)} ${p.answer.slice(0, 60)}` : '';
+          })
           .join(' ');
         chapCands.push(new CandidateDoc(cname, cname, blob));
       });
+      const chapIdx = new TfidfIndex(chapCands);
       for (let i = 0; i < pendingUncat.length; i++) {
         const q = pendingUncat[i];
-        const m = AiKnowledgeEngine.tfidfMatchBest(
-          `${Integrity.htmlToPlainText(q.subjectHtml)} ${Integrity.htmlToPlainText(q.answer)}`,
-          chapCands
-        );
+        const p = qPlain.get(q.id);
+        const m = chapIdx.bestMatch(p ? `${p.stem} ${p.answer} ${p.analysis}` : '');
         if (m.bestId.length > 0 && m.score >= 0.03) {
           const list = groups.get(m.bestId) || [];
           list.push(q);
@@ -697,24 +987,38 @@ export class AiKnowledgeEngine {
       }
     }
 
-    for (let i = 0; i < stillUncat.length; i++) {
-      const q = stillUncat[i];
-      const m = AiKnowledgeEngine.tfidfMatchBest(
-        `${Integrity.htmlToPlainText(q.subjectHtml)} ${Integrity.htmlToPlainText(q.answer)}`,
-        secCands
-      );
-      if (m.bestId.length > 0 && m.score >= 0.08) {
-        const secIdx = Number(m.bestId.slice(4));
-        const sec = allSections[secIdx];
-        const key = sec.heading || sec.noteTitle || '综合核心考点';
-        const list = groups.get(key) || [];
-        list.push(q);
-        groups.set(key, list);
-      } else {
-        const list = groups.get('核心综合考点') || [];
-        list.push(q);
-        groups.set('核心综合考点', list);
+    const trulyUncat: QuestionItem[] = [];
+    if (stillUncat.length > 0 && allSections.length > 0) {
+      for (let i = 0; i < stillUncat.length; i++) {
+        const q = stillUncat[i];
+        const p = qPlain.get(q.id);
+        const m = secIndex.bestMatch(p ? `${p.stem} ${p.answer} ${p.analysis}` : '');
+        if (m.bestId.length > 0 && m.score >= 0.08) {
+          const secIdx = Number(m.bestId.slice(4));
+          const sec = allSections[secIdx];
+          const key = sec.heading || sec.noteTitle || '核心综合考点';
+          const list = groups.get(key) || [];
+          list.push(q);
+          groups.set(key, list);
+        } else {
+          trulyUncat.push(q);
+        }
       }
+    } else {
+      for (let i = 0; i < stillUncat.length; i++) {
+        trulyUncat.push(stillUncat[i]);
+      }
+    }
+
+    if (trulyUncat.length > 0) {
+      const clusters = AiKnowledgeEngine.clusterUncategorizedQuestions(trulyUncat, qPlain);
+      clusters.forEach((sub: QuestionItem[], cname: string): void => {
+        const list = groups.get(cname) || [];
+        for (let k = 0; k < sub.length; k++) {
+          list.push(sub[k]);
+        }
+        groups.set(cname, list);
+      });
     }
 
     const highThresh = questions.length <= 20
@@ -725,8 +1029,12 @@ export class AiKnowledgeEngine {
     let tCounter = 1;
     groups.forEach((qList: QuestionItem[], tname: string): void => {
       const tQuery = `${tname} ` + qList.slice(0, 12)
-        .map((q: QuestionItem): string => `${Integrity.htmlToPlainText(q.subjectHtml)} ${Integrity.htmlToPlainText(q.answer)}`)
+        .map((q: QuestionItem): string => {
+          const p = qPlain.get(q.id);
+          return p ? `${p.stem.slice(0, 120)} ${p.answer.slice(0, 40)}` : '';
+        })
         .join(' ');
+      const secScores = allSections.length > 0 ? secIndex.scoreAll(tQuery) : new Map<string, number>();
       const summaryLines: string[] = [`本考点共汇集 **${qList.length}** 道配套真题。`];
       const formulas: string[] = [];
       const noteIds: string[] = [];
@@ -734,10 +1042,7 @@ export class AiKnowledgeEngine {
       for (let si = 0; si < allSections.length; si++) {
         const sec = allSections[si];
         const directHit = sec.heading.length >= 3 && (sec.heading.includes(tname) || tname.includes(sec.heading));
-        const simHit = !directHit && AiKnowledgeEngine.tfidfMatchBest(
-          tQuery,
-          [new CandidateDoc('s', `${sec.heading} ${sec.formulas.join(' ')}`, sec.body)]
-        ).score >= 0.11;
+        const simHit = !directHit && (secScores.get(`sec_${si}`) ?? 0) >= 0.11;
         if (directHit || simHit) {
           if (!noteIds.includes(sec.noteId)) {
             noteIds.push(sec.noteId);
@@ -768,23 +1073,21 @@ export class AiKnowledgeEngine {
 
     // 跨章板书公式按专题二次精准路由，杜绝跨章节串公式
     if (topics.length >= 2 && notes.length > 0) {
-      const qMap = new Map<string, QuestionItem>();
-      for (let i = 0; i < questions.length; i++) {
-        qMap.set(questions[i].id, questions[i]);
-      }
-      const topicCands: CandidateDoc[] = topics.map((tp: KnowledgeTopic): CandidateDoc => {
-        const qBlob = tp.questionIds
-          .map((qid: string): string => {
-            const q = qMap.get(qid);
-            return q ? `${Integrity.htmlToPlainText(q.subjectHtml)} ${Integrity.htmlToPlainText(q.answer)}` : '';
-          })
-          .join(' ');
-        return new CandidateDoc(tp.id, tp.name, `${qBlob} ${tp.summaryMd.slice(0, 300)}`);
-      });
+      const topicIdx = new TfidfIndex(
+        topics.map((tp: KnowledgeTopic): CandidateDoc => {
+          const qBlob = tp.questionIds.slice(0, 10)
+            .map((qid: string): string => {
+              const p = qPlain.get(qid);
+              return p ? `${p.stem.slice(0, 140)} ${p.answer.slice(0, 60)}` : '';
+            })
+            .join(' ');
+          return new CandidateDoc(tp.id, tp.name, `${qBlob} ${tp.summaryMd.slice(0, 300)}`);
+        })
+      );
       for (let ni = 0; ni < notes.length; ni++) {
         const nfs = notes[ni].formulas;
         for (let fi = 0; fi < nfs.length; fi++) {
-          const m = AiKnowledgeEngine.tfidfMatchBest(AiKnowledgeEngine.prettifyMathText(nfs[fi]), topicCands);
+          const m = topicIdx.bestMatch(AiKnowledgeEngine.prettifyMathText(nfs[fi]));
           if (m.bestId.length > 0 && m.score >= 0.05) {
             for (let ti = 0; ti < topics.length; ti++) {
               if (topics[ti].id === m.bestId) {
@@ -977,14 +1280,13 @@ export class AiKnowledgeEngine {
     // 100% 零漏题语义路由兜底
     const missing = questions.filter((q: QuestionItem): boolean => !assigned.has(q.id));
     if (missing.length > 0) {
-      const cands = topics.map((t: KnowledgeTopic): CandidateDoc =>
-        new CandidateDoc(t.id, t.name, `${t.summaryMd} ${t.formulas.join(' ')}`)
+      const topicIdx = new TfidfIndex(
+        topics.map((t: KnowledgeTopic): CandidateDoc => new CandidateDoc(t.id, t.name, `${t.summaryMd} ${t.formulas.join(' ')}`))
       );
       for (let i = 0; i < missing.length; i++) {
         const mq = missing[i];
-        const m = AiKnowledgeEngine.tfidfMatchBest(
-          `${Integrity.htmlToPlainText(mq.subjectHtml)} ${Integrity.htmlToPlainText(mq.answer)}`,
-          cands
+        const m = topicIdx.bestMatch(
+          `${Integrity.htmlToPlainText(mq.subjectHtml)} ${Integrity.htmlToPlainText(mq.answer)}`
         );
         let idx = 0;
         for (let ti = 0; ti < topics.length; ti++) {
@@ -1180,5 +1482,198 @@ export class AiKnowledgeEngine {
       new ZipFileEntry('_rels/.rels', Integrity.utf8ToBytes(relXml)),
       new ZipFileEntry('word/document.xml', Integrity.utf8ToBytes(docXml))
     ]);
+  }
+
+  private static buildXlsxSheetXml(rows: string[][]): string {
+    const rowXmls: string[] = [];
+    for (let r = 0; r < rows.length; r++) {
+      const rNum = r + 1;
+      const cells: string[] = [];
+      for (let c = 0; c < rows[r].length; c++) {
+        const val = rows[r][c];
+        if (val.length > 0) {
+          cells.push(`<c r="${FormatConverter.colLetters(c)}${rNum}" t="inlineStr"><is><t>${FormatConverter.escapeXml(val)}</t></is></c>`);
+        }
+      }
+      rowXmls.push(`<row r="${rNum}">${cells.join('')}</row>`);
+    }
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXmls.join('')}</sheetData></worksheet>`;
+  }
+
+  static exportFusedXlsx(title: string, topics: KnowledgeTopic[], questions: QuestionItem[], variantKey: string = 'withAnswersRed'): Uint8Array {
+    const qMap = new Map<string, QuestionItem>();
+    for (let i = 0; i < questions.length; i++) {
+      qMap.set(questions[i].id, questions[i]);
+    }
+    const hideAns = variantKey === 'withoutAnswers';
+    const sheet1Rows: string[][] = [['序号', '核心考点', '重要度', '考点笔记精要', '核心公式与结论', '关联题数']];
+    const sheet2Rows: string[][] = [['所属考点', '题型', '题干', '选项A', '选项B', '选项C', '选项D', '答案', '解析']];
+
+    for (let ti = 0; ti < topics.length; ti++) {
+      const tp = topics[ti];
+      sheet1Rows.push([
+        String(ti + 1),
+        tp.name,
+        tp.importance,
+        AiKnowledgeEngine.prettifyMathText(tp.summaryMd).replace(/\*\*/g, '').slice(0, 1200),
+        tp.formulas.join(' ； '),
+        String(tp.questionIds.length)
+      ]);
+      for (let qi = 0; qi < tp.questionIds.length; qi++) {
+        const q = qMap.get(tp.questionIds[qi]);
+        if (!q) {
+          continue;
+        }
+        const row: string[] = [
+          tp.name,
+          q.questionType,
+          AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.subjectHtml))
+        ];
+        for (let oi = 0; oi < 4; oi++) {
+          row.push(oi < q.options.length ? AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.options[oi].html)) : '');
+        }
+        row.push(hideAns ? '' : AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.answer)));
+        row.push(hideAns ? '' : AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.analysisHtml)));
+        sheet2Rows.push(row);
+      }
+    }
+
+    const ctXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`;
+    const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`;
+    const wbXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="考点精要总览" sheetId="1" r:id="rId1"/><sheet name="分考点配套题库" sheetId="2" r:id="rId2"/></sheets></workbook>`;
+    const wbRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`;
+
+    return FormatConverter.buildStoredZip([
+      new ZipFileEntry('[Content_Types].xml', Integrity.utf8ToBytes(ctXml)),
+      new ZipFileEntry('_rels/.rels', Integrity.utf8ToBytes(rootRels)),
+      new ZipFileEntry('xl/workbook.xml', Integrity.utf8ToBytes(wbXml)),
+      new ZipFileEntry('xl/_rels/workbook.xml.rels', Integrity.utf8ToBytes(wbRels)),
+      new ZipFileEntry('xl/worksheets/sheet1.xml', Integrity.utf8ToBytes(AiKnowledgeEngine.buildXlsxSheetXml(sheet1Rows))),
+      new ZipFileEntry('xl/worksheets/sheet2.xml', Integrity.utf8ToBytes(AiKnowledgeEngine.buildXlsxSheetXml(sheet2Rows)))
+    ]);
+  }
+
+  static exportFusedMarkdown(title: string, topics: KnowledgeTopic[], questions: QuestionItem[], variantKey: string = 'withAnswersRed'): Uint8Array {
+    const qMap = new Map<string, QuestionItem>();
+    for (let i = 0; i < questions.length; i++) {
+      qMap.set(questions[i].id, questions[i]);
+    }
+    const hideAns = variantKey === 'withoutAnswers';
+    const lines: string[] = [`# ${title} · 考点笔记融合讲义`, ''];
+    for (let ti = 0; ti < topics.length; ti++) {
+      const tp = topics[ti];
+      lines.push(`## ${ti + 1}. ${tp.name} [${tp.importance}]`);
+      lines.push('');
+      lines.push('### 课堂笔记与考点精要');
+      lines.push(AiKnowledgeEngine.prettifyMathText(tp.summaryMd));
+      if (tp.formulas.length > 0) {
+        lines.push('');
+        lines.push('### 核心公式与结论');
+        for (let fi = 0; fi < tp.formulas.length; fi++) {
+          lines.push(`- \`${AiKnowledgeEngine.prettifyMathText(tp.formulas[fi])}\``);
+        }
+      }
+      lines.push('');
+      for (let qi = 0; qi < tp.questionIds.length; qi++) {
+        const q = qMap.get(tp.questionIds[qi]);
+        if (!q) {
+          continue;
+        }
+        lines.push(`### 例题 ${qi + 1}（${q.questionType}）`);
+        lines.push(AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.subjectHtml)));
+        for (let oi = 0; oi < q.options.length; oi++) {
+          const mark = !hideAns && q.options[oi].isTrue ? ' ✅' : '';
+          lines.push(`- ${String.fromCharCode(65 + oi)}. ${AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.options[oi].html))}${mark}`);
+        }
+        if (!hideAns) {
+          lines.push(`**答案**：${AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.answer))}`);
+          if (q.analysisHtml.trim().length > 0) {
+            lines.push(`**解析**：${AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.analysisHtml))}`);
+          }
+        }
+        lines.push('');
+      }
+    }
+    return Integrity.utf8ToBytes(lines.join('\n'));
+  }
+
+  static exportKnowledgeGraphJson(title: string, topics: KnowledgeTopic[], questions: QuestionItem[], notes: NoteItem[]): Uint8Array {
+    const tStrs: string[] = [];
+    for (let i = 0; i < topics.length; i++) {
+      const tp = topics[i];
+      tStrs.push(
+        `{"id":${JSON.stringify(tp.id)},"name":${JSON.stringify(tp.name)},"importance":${JSON.stringify(tp.importance)},"summary_md":${JSON.stringify(tp.summaryMd)},"formulas":${JSON.stringify(tp.formulas)},"note_ids":${JSON.stringify(tp.noteIds)},"question_ids":${JSON.stringify(tp.questionIds)}}`
+      );
+    }
+    const nStrs: string[] = [];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      nStrs.push(
+        `{"id":${JSON.stringify(n.id)},"title":${JSON.stringify(n.title)},"source_type":${JSON.stringify(n.sourceType)},"raw_text":${JSON.stringify(n.rawText)},"image_data_uri":${JSON.stringify(n.imageDataUri)},"ocr_summary":${JSON.stringify(n.ocrSummary)},"formulas":${JSON.stringify(n.formulas)},"key_points":${JSON.stringify(n.keyPoints)},"suggested_topic":${JSON.stringify(n.suggestedTopic)}}`
+      );
+    }
+    const qStrs: string[] = [];
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      const oStrs = q.options.map((o: QuestionOption): string => `{"is_true":${String(o.isTrue)},"html":${JSON.stringify(o.html)}}`).join(',');
+      qStrs.push(
+        `{"id":${JSON.stringify(q.id)},"question_type":${JSON.stringify(q.questionType)},"subject_html":${JSON.stringify(q.subjectHtml)},"answer":${JSON.stringify(q.answer)},"subject_name":${JSON.stringify(q.subjectName)},"chapter_name":${JSON.stringify(q.chapterName)},"analysis_html":${JSON.stringify(q.analysisHtml)},"is_choice":${String(q.isChoice)},"options":[${oStrs}]}`
+      );
+    }
+    const root = `{"schema":"cctr_ai_knowledge_v1","title":${JSON.stringify(title)},"topics":[${tStrs.join(',')}],"notes":[${nStrs.join(',')}],"questions":[${qStrs.join(',')}]}`;
+    return Integrity.utf8ToBytes(root);
+  }
+
+  static parseKnowledgeGraphJson(jsonText: string): RestoredGraph | null {
+    try {
+      const root = JSON.parse(jsonText) as Record<string, Object>;
+      if (root['schema'] !== 'cctr_ai_knowledge_v1') {
+        return null;
+      }
+      const gTitle = String(root['title'] ?? 'AI 知识图谱').trim() || 'AI 知识图谱';
+      const qsRes = FormatConverter.importFromText(`${gTitle}.json`, jsonText);
+      const rawNotes = (root['notes'] as Record<string, Object>[]) || [];
+      const notes: NoteItem[] = [];
+      for (let i = 0; i < rawNotes.length; i++) {
+        const o = rawNotes[i];
+        const fs = ((o['formulas'] as Object[]) || []).map((x: Object): string => String(x));
+        const kps = ((o['key_points'] as Object[]) || []).map((x: Object): string => String(x));
+        notes.push(
+          new NoteItem(
+            String(o['id'] ?? `note_${i}`),
+            String(o['title'] ?? '课堂笔记'),
+            String(o['source_type'] ?? 'md'),
+            String(o['raw_text'] ?? ''),
+            String(o['image_data_uri'] ?? ''),
+            String(o['ocr_summary'] ?? ''),
+            fs,
+            kps,
+            String(o['suggested_topic'] ?? '')
+          )
+        );
+      }
+      const rawTopics = (root['topics'] as Record<string, Object>[]) || [];
+      const topics: KnowledgeTopic[] = [];
+      for (let i = 0; i < rawTopics.length; i++) {
+        const o = rawTopics[i];
+        const fs = ((o['formulas'] as Object[]) || []).map((x: Object): string => String(x));
+        const nids = ((o['note_ids'] as Object[]) || []).map((x: Object): string => String(x));
+        const qids = ((o['question_ids'] as Object[]) || []).map((x: Object): string => String(x));
+        topics.push(
+          new KnowledgeTopic(
+            String(o['id'] ?? `tp_${i}`),
+            String(o['name'] ?? `考点 ${i + 1}`),
+            String(o['importance'] ?? '核心高频'),
+            String(o['summary_md'] ?? ''),
+            fs,
+            nids,
+            qids
+          )
+        );
+      }
+      return new RestoredGraph(gTitle, qsRes.questions, notes, topics);
+    } catch (_e) {
+      return null;
+    }
   }
 }

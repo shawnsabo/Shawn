@@ -80,7 +80,7 @@ object FormatConverter {
             .replace("&amp;", "&")
     }
 
-    private fun escapeXml(s: String): String {
+    internal fun escapeXml(s: String): String {
         val clean = XML_CTRL_RE.replace(s, "")
         return clean.replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -89,7 +89,7 @@ object FormatConverter {
             .replace("'", "&apos;")
     }
 
-    private fun colIndexToLetters(idx: Int): String {
+    internal fun colIndexToLetters(idx: Int): String {
         val sb = StringBuilder()
         var n = idx + 1
         while (n > 0) {
