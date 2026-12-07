@@ -31,9 +31,9 @@ for pkg in ('ddddocr', 'onnxruntime', 'socksio', 'certifi'):
     binaries += tmp_bins
     hiddenimports += tmp_hidden
 
-# 显式打包独立完整的 VC++ 2022 运行时 DLL（与 PySide6 6.12 / ONNX Runtime 版本严格一致）
-# 防止在未安装 VC++ Redistributable 的目标电脑上因缺失 msvcp140_1 / concrt140 / d3dcompiler_47 而报错，
-# 并避免打包宿主机 JDK/mise 目录下过旧或冲突的 ucrtbase.dll / msvcp140.dll。
+# 显式打包 PySide6 自带的可再分发 VC++ 2022 运行时 DLL（与 PySide6 / ONNX Runtime 编译版本严格一致）
+# 严禁从宿主机 C:\Windows\System32 拷贝任何系统耦合 DLL（如 Win11 的 d3dcompiler_47.dll 依赖 Win11 私有 msvcp_win.dll，
+# 拷贝到 Win10 会报 __std_parallel_algorithms_hw_threads 找不到入口；Win10/11 系统本身均自带与各自内核匹配的 d3dcompiler_47.dll）。
 _runtime_dll_names = (
     'concrt140.dll',
     'msvcp140.dll',
@@ -56,10 +56,6 @@ try:
                 binaries.append((str(_src), 'onnxruntime/capi'))
 except Exception:
     pass
-
-_d3d = Path(r'C:\Windows\System32\d3dcompiler_47.dll')
-if _d3d.is_file():
-    binaries.append((str(_d3d), '.'))
 
 a = Analysis(
     ['main.py'],
@@ -96,9 +92,10 @@ a = Analysis(
     optimize=0,
 )
 
-# 过滤宿主机 mise/Java/Anaconda 混入的 ucrtbase / api-ms-win-* / 旧版 CRT DLL，
-# 并裁剪经过实测未使用的体积大头（仅保留运行所需的最小完整环境闭环）
-_managed_runtime_lower = set(_runtime_dll_names) | {'d3dcompiler_47.dll'}
+# 过滤宿主机系统目录 (C:\Windows\*)、mise/Java/Anaconda 混入的 OS 耦合 DLL / UCRT / API-Set forwarder，
+# 确保打包产物 100% 仅包含 Python 虚拟环境可跨系统再分发的独立运行库，兼容任意 Win10 / Win11 电脑。
+_managed_runtime_lower = set(_runtime_dll_names)
+_win_dir_norm = os.environ.get('WINDIR', r'C:\Windows').replace('\\', '/').lower().rstrip('/') + '/'
 _required_qt6_dlls = {
     'qt6core.dll', 'qt6gui.dll', 'qt6network.dll', 'qt6opengl.dll',
     'qt6positioning.dll', 'qt6printsupport.dll', 'qt6qml.dll',
@@ -107,10 +104,19 @@ _required_qt6_dlls = {
     'qt6webchannel.dll', 'qt6webenginecore.dll', 'qt6webenginewidgets.dll',
     'qt6widgets.dll',
 }
+_unused_qt_plugins = {
+    'qpdf.dll',
+    'qtvirtualkeyboardplugin.dll',
+    'qtposition_nmea.dll',
+    'qmldbg_quick3dprofiler.dll',
+}
 
 
 def _should_drop_bundle_entry(dest_norm: str, src_norm: str) -> bool:
     base = Path(dest_norm).name
+    # 0. 严禁打入宿主机系统 d3dcompiler_47.dll 及已裁剪模块的孤立 Qt 插件
+    if base == 'd3dcompiler_47.dll' or base in _unused_qt_plugins:
+        return True
     # 1. 排除未使用的 ddddocr 模型（DdddOcr 默认只加载 common_old.onnx + charsets.json）
     if base in ('common.onnx', 'common_det.onnx'):
         return True
@@ -145,21 +151,29 @@ for _dest, _src, _typecode in a.binaries:
     _src_norm = str(_src).replace('\\', '/').lower()
     _base = Path(_dest_norm).name
 
-    # 绝不打包 Java/mise 中的 UCRT 与 API-Set forwarder；Win10/11 原生系统自带 UCRT
+    # 绝不打包宿主机 C:\Windows 系统目录 DLL、UCRT 与 API-Set forwarder；避免把 Win11 系统专属 DLL 带到 Win10
+    if _src_norm.startswith(_win_dir_norm) or '/windows/system32/' in _src_norm or '/windows/syswow64/' in _src_norm or '/windows/winsxs/' in _src_norm:
+        continue
     if _base == 'ucrtbase.dll' or _base.startswith('api-ms-win-crt-') or _base.startswith('api-ms-win-core-'):
         continue
     if any(bad in _src_norm for bad in ('/mise/installs/java', '/jdk', '/jre', '/anaconda', '/miniconda')):
         continue
     if _should_drop_bundle_entry(_dest_norm, _src_norm):
         continue
-    # 根目录及 onnxruntime/capi 的 VC++ 运行时仅保留 PySide6 同一套一致版本
+    # 根目录及 onnxruntime/capi 的 VC++ 运行时仅保留 PySide6 同一套可再分发一致版本
     if _base in _managed_runtime_lower and ('/' not in _dest_norm or _dest_norm.startswith('onnxruntime/capi/')):
-        if '/pyside6/' not in _src_norm and _base != 'd3dcompiler_47.dll':
+        if '/pyside6/' not in _src_norm:
             continue
     if _dest_norm in _seen_dests:
         continue
     _seen_dests.add(_dest_norm)
     _filtered_binaries.append((_dest, _src, _typecode))
+
+# 构建期强制校验：确认最终二进制清单 0 个来自宿主机 Windows 系统目录
+for _d, _s, _t in _filtered_binaries:
+    _sn = str(_s).replace('\\', '/').lower()
+    if _sn.startswith(_win_dir_norm) or '/windows/system32/' in _sn:
+        raise SystemExit(f'FATAL: Forbidden host OS binary detected in bundle: {_s}')
 
 a.binaries = _filtered_binaries
 a.datas = [

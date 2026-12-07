@@ -73,10 +73,9 @@ namespace CCTRCloudSetup
             return 0;
         }
 
-        internal static void ExtractTarXzPayload(string resourceName, string installDir, Action<int> onProgress, Action<string> log)
+        internal static void ExtractZipPayload(string resourceName, string installDir, Action<int> onProgress, Action<string> log)
         {
             Assembly asm = Assembly.GetExecutingAssembly();
-            string tmpArchive = Path.Combine(installDir, "_payload.tar.xz");
             string internalDir = Path.Combine(installDir, "_internal");
             if (Directory.Exists(internalDir))
             {
@@ -90,56 +89,53 @@ namespace CCTRCloudSetup
                     throw new InvalidOperationException("安装包内缺少资源：" + resourceName);
                 }
                 Directory.CreateDirectory(installDir);
-                using (var fs = new FileStream(tmpArchive, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024))
+                string fullInstallRoot = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+
+                log("正在使用内置 .NET 原生解压引擎释放独立运行环境（零外部 tar/xz 依赖，全兼容 Win10/11）...");
+                using (var archive = new ZipArchive(raw, ZipArchiveMode.Read, false))
                 {
-                    byte[] buffer = new byte[1024 * 1024];
-                    long total = raw.CanSeek ? Math.Max(1L, raw.Length) : 1L;
-                    long copied = 0;
-                    int read;
-                    while ((read = raw.Read(buffer, 0, buffer.Length)) > 0)
+                    int totalEntries = Math.Max(1, archive.Entries.Count);
+                    int doneEntries = 0;
+                    byte[] buffer = new byte[256 * 1024];
+
+                    foreach (ZipArchiveEntry entry in archive.Entries)
                     {
-                        fs.Write(buffer, 0, read);
-                        copied += read;
-                        int pct = 5 + (int)Math.Min(38, (copied * 38L) / total);
+                        doneEntries++;
+                        string relPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                        if (string.IsNullOrWhiteSpace(relPath))
+                        {
+                            continue;
+                        }
+                        string destPath = Path.GetFullPath(Path.Combine(installDir, relPath));
+                        if (!destPath.StartsWith(fullInstallRoot, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith("/") || entry.FullName.EndsWith("\\"))
+                        {
+                            Directory.CreateDirectory(destPath);
+                            continue;
+                        }
+                        string parent = Path.GetDirectoryName(destPath);
+                        if (!string.IsNullOrEmpty(parent))
+                        {
+                            Directory.CreateDirectory(parent);
+                        }
+                        using (Stream es = entry.Open())
+                        using (var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024))
+                        {
+                            int read;
+                            while ((read = es.Read(buffer, 0, buffer.Length)) > 0)
+                            {
+                                fs.Write(buffer, 0, read);
+                            }
+                        }
+                        int pct = 5 + (int)Math.Min(73, (doneEntries * 73L) / totalEntries);
                         onProgress(pct);
                     }
                 }
-            }
-
-            log("正在高速准备独立桌面程序（内置运行环境，免配 Python/VC++，稍候即刻就绪）...");
-            onProgress(48);
-            string tarExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tar.exe");
-            if (!File.Exists(tarExe))
-            {
-                tarExe = "tar.exe";
-            }
-            try
-            {
-                var psi = new ProcessStartInfo(tarExe, "-xf \"" + tmpArchive + "\" -C \"" + installDir + "\"")
-                {
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    WorkingDirectory = installDir,
-                };
-                using (var proc = Process.Start(psi))
-                {
-                    if (proc == null || !proc.WaitForExit(180000))
-                    {
-                        throw new TimeoutException("解压运行环境超时");
-                    }
-                    if (proc.ExitCode != 0)
-                    {
-                        string err = proc.StandardError.ReadToEnd();
-                        throw new InvalidOperationException("tar.exe 解压失败 (" + proc.ExitCode + "): " + err);
-                    }
-                }
                 onProgress(78);
-            }
-            finally
-            {
-                try { if (File.Exists(tmpArchive)) File.Delete(tmpArchive); } catch { }
             }
         }
 
@@ -353,8 +349,8 @@ namespace CCTRCloudSetup
             string uninstallExe = Path.Combine(installDir, "Uninstall.exe");
 
             onProgress(5);
-            log("正在释放主程序与 LZMA 精简独立运行环境 (Python / PySide6 / VC++ / OCR / SOCKS5)...");
-            ExtractTarXzPayload("app.tar.xz", installDir, onProgress, log);
+            log("正在释放主程序与跨系统独立运行环境 (Python / PySide6 / VC++ / OCR / SOCKS5)...");
+            ExtractZipPayload("app.zip", installDir, onProgress, log);
 
             onProgress(80);
             log("正在写入独立卸载程序 Uninstall.exe...");

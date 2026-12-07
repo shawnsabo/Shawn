@@ -156,3 +156,20 @@ def test_modular_ui_ids_bridge_and_no_inline_escaped_onclick():
 
     # Zero dangerous inline onclick="... '${escapeHtml(...)}' ..."
     assert not re.search(r"onclick=\"[^\"]*'\\$\\{escapeHtml", html + js)
+
+
+def test_no_host_os_dlls_or_win11_tar_xz_in_packaging():
+    spec = Path("CCTRCloudExportDesktop.spec").read_text(encoding="utf-8")
+    setup_cs = Path("desktop/installer/SetupApp.cs").read_text(encoding="utf-8")
+    build_ps1 = Path("desktop/build_installer.ps1").read_text(encoding="utf-8")
+
+    # 1. Spec 绝不可打包宿主机 C:\Windows\System32 下的 d3dcompiler_47.dll 等系统耦合组件
+    spec_code = "\n".join(ln for ln in spec.splitlines() if not ln.lstrip().startswith("#"))
+    assert r"System32\d3dcompiler_47.dll" not in spec_code
+    assert "FATAL: Forbidden host OS binary" in spec_code
+
+    # 2. 安装器绝不可依赖 Win11 专属 tar.exe + xz 解压，必须使用 .NET 原生 ZipArchive 内存流解压
+    assert "tar.exe" not in setup_cs and ".tar.xz" not in setup_cs
+    assert "ZipArchive" in setup_cs and "ExtractZipPayload" in setup_cs
+    assert "app.zip" in build_ps1 and "System.IO.Compression.dll" in build_ps1
+
