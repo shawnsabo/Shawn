@@ -508,7 +508,6 @@ object Integrity {
             require(q.id.isNotBlank()) { "第 ${idx + 1} 题缺少 ID" }
             require(seen.add(q.id)) { "题目 ID 重复：${q.id}" }
             require(q.subjectHtml.isNotBlank()) { "第 ${idx + 1} 题（${q.id}）缺少题干" }
-            require(q.answer.isNotBlank()) { "第 ${idx + 1} 题（${q.id}）缺少答案" }
             if (q.isChoice) require(q.options.size <= 26) { "第 ${idx + 1} 题选项超过 26 个" }
             q.options.forEachIndexed { oIdx, opt ->
                 require(opt.html.isNotBlank()) { "第 ${idx + 1} 题第 ${oIdx + 1} 个选项为空" }
@@ -555,7 +554,11 @@ object Integrity {
             }
 
             if (variant != AnswerVariant.WITHOUT_ANSWERS) {
-                val (ansRendered, ansRich) = renderContent(q.answer)
+                val (ansRendered, ansRich) = if (hasVisibleRichContent(q.answer)) {
+                    renderContent(q.answer)
+                } else {
+                    escapeText("（平台未提供参考答案）") to false
+                }
                 body.append("<div class=\"label\">答案</div>")
                 body.append("<div class=\"${if (ansRich) "content rich" else "content"}\">$ansRendered</div>")
                 if (hasVisibleRichContent(q.analysisHtml)) {

@@ -126,6 +126,14 @@ class TaskEngine:
                         question_types=qtypes or None,
                         practiced=practiced_only,
                     )
+                    if client.last_missing_answer_ids:
+                        preview_ids = ", ".join(client.last_missing_answer_ids[:5])
+                        suffix = " 等" if len(client.last_missing_answer_ids) > 5 else ""
+                        add_log(
+                            task_id,
+                            LogLevel.WARN,
+                            f"有 {len(client.last_missing_answer_ids)} 道题平台未返回参考答案（ID: {preview_ids}{suffix}），已自动标注「（平台未提供参考答案）」并继续导出",
+                        )
                     all_questions.extend(qs)
                     add_log(task_id, LogLevel.INFO, f"✓ 「{practice.practice_name}」获取并核对 {len(qs)} 道题目")
 

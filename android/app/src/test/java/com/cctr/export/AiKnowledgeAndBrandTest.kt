@@ -251,5 +251,16 @@ class AiKnowledgeAndBrandTest {
 
         val fusedTsv = String(AiKnowledgeEngine.exportFusedAnkiTsv("通信期末", topics, qs), Charsets.UTF_8)
         assertTrue(fusedTsv.contains("#separator:tab") && fusedTsv.contains("答案："))
+
+        // 验证缺省答案题目可正常导出（不会因单题缺答案中断）
+        val blankAnsQ = qs.first().copy(id = "q_missing", answer = "")
+        val htmlWithFallback = com.cctr.export.core.Integrity.buildExportDocumentHtml(
+            listOf(blankAnsQ), AnswerVariant.WITH_ANSWERS_RED, "无答案容错导出"
+        )
+        assertTrue(htmlWithFallback.contains("（平台未提供参考答案）"))
+        val htmlBlankPaper = com.cctr.export.core.Integrity.buildExportDocumentHtml(
+            listOf(blankAnsQ), AnswerVariant.WITHOUT_ANSWERS, "空白卷"
+        )
+        assertTrue(htmlBlankPaper.contains("奈奎斯特"))
     }
 }

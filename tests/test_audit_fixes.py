@@ -173,3 +173,78 @@ def test_no_host_os_dlls_or_win11_tar_xz_in_packaging():
     assert "ZipArchive" in setup_cs and "ExtractZipPayload" in setup_cs
     assert "app.zip" in build_ps1 and "System.IO.Compression.dll" in build_ps1
 
+
+def test_parse_question_missing_answer_and_alternate_fields_do_not_abort():
+    import base64
+    import gzip
+    from cctr_export.core.api import CCTRClient
+    from cctr_export.core.integrity import build_export_document_html
+    from cctr_export.core.models import Practice
+
+    def _enc(text: str) -> str:
+        return base64.b64encode(gzip.compress(text.encode("utf-8"))).decode("ascii")
+
+    client = CCTRClient("u1", "2024", "pw")
+    practice = Practice(
+        id=99, courseid="10", practise_id="20", teacher_id="30",
+        lesson_name="信号与系统", practice_name="第一讲练习", teacher_name="张老师", finish_time="",
+    )
+
+    # 1) 完全未提供答案的主观题/未作答题 -> 不再中止整批导出，自动填入占位提示并记录 ID
+    q_missing = client._parse_question(
+        {
+            "questionid": "85703381",
+            "questiontypeid": "4",
+            "questiontypename": "简答题",
+            "subjecthtml_svg": _enc("<p>请说明采样定理的物理意义。</p>"),
+            "answerhtml_svg": _enc("<p>&nbsp;</p>"),  # 仅空白占位富文本
+            "answer": "",
+            "options": [],
+        },
+        practice, {}, {"4": "简答题"},
+    )
+    assert q_missing.answer == "（平台未提供参考答案）"
+    assert "85703381" in client.last_missing_answer_ids
+
+    # 2) 单选题 answerhtml_svg 仅含空白、istrue="true" 且答案在 rightanswer -> 正常提取
+    q_choice = client._parse_question(
+        {
+            "questionid": "85703382",
+            "questiontypeid": "1",
+            "questiontypename": "单选题",
+            "subjecthtml_svg": _enc("<p>1+1=?</p>"),
+            "answerhtml_svg": _enc("<p><br></p>"),
+            "options": [
+                {"questionoptionhtml_svg": _enc("<p>1</p>"), "istrue": False},
+                {"questionoptionhtml_svg": _enc("<p>2</p>"), "istrue": "true"},
+            ],
+        },
+        practice, {}, {"1": "单选题"},
+    )
+    assert q_choice.answer == "B"
+
+    # 3) 判断题非选择题：仅提取 istrue=1 的正确选项，而非拼合全部选项
+    q_judge = client._parse_question(
+        {
+            "questionid": "85703383",
+            "questiontypeid": "3",
+            "questiontypename": "判断题",
+            "subjecthtml_svg": _enc("<p>周期信号的频谱是离散的。</p>"),
+            "options": [
+                {"questionoptionhtml_svg": _enc("<p>正确</p>"), "istrue": "1"},
+                {"questionoptionhtml_svg": _enc("<p>错误</p>"), "istrue": "0"},
+            ],
+        },
+        practice, {}, {"3": "判断题"},
+    )
+    assert "正确" in q_judge.answer and "错误" not in q_judge.answer
+
+    # 4) 空答案导入题也可安全构建 PDF HTML
+    q_empty = q_missing
+    q_empty.answer = ""
+    html_with_ans = build_export_document_html([q_empty], variant="withAnswersRed")
+    assert "（平台未提供参考答案）" in html_with_ans
+    html_blank = build_export_document_html([q_empty], variant="withoutAnswers")
+    assert "请说明采样定理的物理意义" in html_blank
+
+

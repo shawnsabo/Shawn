@@ -23,6 +23,7 @@ class CCTRClient:
         self.username = username
         self.password = password
         self.key: str = ""
+        self.last_missing_answer_ids: list[str] = []
         self._client = ResilientHttpSession(timeout=60.0, prefer_direct=True)
 
     # ── 图像验证码 ────────────────────────────────
@@ -109,6 +110,7 @@ class CCTRClient:
         progress_callback: Optional[Callable[[int, int], None]] = None,
     ) -> list[Question]:
         """读取题目；默认同时拉取未练习(0)与已练习(1)，按平台章节/题型排序并严格去重核对总数。"""
+        self.last_missing_answer_ids = []
         chapter_map: dict[str, str] = {}
         chapter_order: dict[str, int] = {}
         type_map: dict[str, str] = {}
@@ -280,7 +282,8 @@ class CCTRClient:
         if not subject_html:
             raise RuntimeError(f"题目 {qid} 缺少题干内容")
 
-        answer_html = decode_rich_content(raw.get("answerhtml_svg"))
+        raw_answer_html = decode_rich_content(raw.get("answerhtml_svg"))
+        answer_html = raw_answer_html if has_visible_rich_content(raw_answer_html) else ""
         raw_analysis_html = decode_rich_content(raw.get("analysishtml_svg"))
         analysis_html = raw_analysis_html if has_visible_rich_content(raw_analysis_html) else ""
 
@@ -299,32 +302,57 @@ class CCTRClient:
             for opt in options_raw:
                 opt_html = decode_rich_content(opt.get("questionoptionhtml_svg"))
                 if not opt_html:
+                    opt_html = str(opt.get("questionoptionhtml") or opt.get("content") or "").strip()
+                if not opt_html:
                     raise RuntimeError(f"题目 {qid} 存在空选项，无法确认题目完整")
-                is_true = str(opt.get("istrue", "")) == "1"
+                is_true = str(opt.get("istrue", "")).strip().lower() in ("1", "true", "yes")
                 options.append(Option(is_true=is_true, html=opt_html))
+
+        raw_ans_str = ""
+        for ans_key in ("answer", "rightanswer", "correctanswer", "standardanswer", "referenceanswer", "right_answer", "answertext"):
+            if ans_key not in raw or raw.get(ans_key) is None:
+                continue
+            val = raw.get(ans_key)
+            if isinstance(val, list):
+                cand = "、".join(str(x).strip() for x in val if x is not None and str(x).strip())
+            elif isinstance(val, bool):
+                cand = "对" if val else "错"
+            elif isinstance(val, (str, int, float)):
+                cand = str(val).strip()
+            else:
+                if ans_key == "answer":
+                    raise RuntimeError(f"题目 {qid} 的答案字段格式不支持")
+                cand = ""
+            if cand and (("<" not in cand or ">" not in cand) or has_visible_rich_content(cand)):
+                raw_ans_str = cand
+                break
 
         derived_answer = ""
         if choice and options:
             derived_answer = "、".join(chr(65 + idx) for idx, opt in enumerate(options) if opt.is_true)
+        elif not choice and options:
+            true_opts = [opt for opt in options if opt.is_true]
+            if true_opts:
+                derived_answer = (
+                    true_opts[0].html
+                    if len(true_opts) == 1
+                    else "<div>" + "".join(f"<div>{opt.html}</div>" for opt in true_opts) + "</div>"
+                )
+            elif not (answer_html or raw_ans_str):
+                # 填空题等非选择题若将标准答案存放在 options 中且未标 istrue，转为答案区展示并清空 options，防止无答案版泄露
+                if len(options) == 1:
+                    derived_answer = options[0].html
+                else:
+                    derived_answer = "<div>" + "".join(
+                        f"<div><strong>（空 {idx + 1}）</strong>{opt.html}</div>" for idx, opt in enumerate(options)
+                    ) + "</div>"
+                options = []
+                has_options = False
 
-        raw_ans = raw.get("answer")
-        if raw_ans is not None and not isinstance(raw_ans, (str, int, float)):
-            raise RuntimeError(f"题目 {qid} 的答案字段格式不支持")
-        answer = answer_html or (str(raw_ans).strip() if raw_ans is not None else "") or derived_answer
-
-        # 填空题等非选择题若将标准答案存放在 options 中，则转为答案区展示并清空 options，防止无答案版泄露
-        if not answer and not choice and options:
-            if len(options) == 1:
-                answer = options[0].html
-            else:
-                answer = "<div>" + "".join(
-                    f"<div><strong>（空 {idx + 1}）</strong>{opt.html}</div>" for idx, opt in enumerate(options)
-                ) + "</div>"
-            options = []
-            has_options = False
-
+        answer = answer_html or raw_ans_str or derived_answer
         if not answer:
-            raise RuntimeError(f"题目 {qid} 缺少答案，无法确认完整导出")
+            self.last_missing_answer_ids.append(qid)
+            answer = "（平台未提供参考答案）"
 
         chap_id = str(raw.get("chapterid") or "").strip()
         chap_name = chapter_map.get(chap_id) if chap_id and chap_id != "0" else "未分类章节"

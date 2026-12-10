@@ -538,8 +538,6 @@ def validate_questions(questions: Iterable[Question]) -> list[Question]:
         seen_ids.add(q.id)
         if not (q.subject_html or "").strip():
             raise ValueError(f"第 {idx} 题（ID={q.id}）缺少题干")
-        if not (q.answer or "").strip():
-            raise ValueError(f"第 {idx} 题（ID={q.id}）缺少答案")
         if q.is_choice and len(q.options) > 26:
             raise ValueError(f"第 {idx} 题（ID={q.id}）选项超过 26 个，无法分配选项字母")
         for opt_idx, opt in enumerate(q.options):
@@ -585,7 +583,10 @@ def build_export_document_html(
 
         answer_block = ""
         if variant != "withoutAnswers":
-            ans_rendered, ans_rich = _render_text_or_html(q.answer)
+            if has_visible_rich_content(q.answer or ""):
+                ans_rendered, ans_rich = _render_text_or_html(q.answer)
+            else:
+                ans_rendered, ans_rich = html_lib.escape("（平台未提供参考答案）"), False
             ans_cls = "content rich" if ans_rich else "content"
             answer_block = f'<div class="label">答案</div><div class="{ans_cls}">{ans_rendered}</div>'
 
