@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import ipaddress
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urljoin, urlparse
 
 from .http_utils import ResilientHttpSession, sniff_image_mime
 from .integrity import (
@@ -46,6 +48,37 @@ def _norm_img_url(url: str) -> str:
     if u.lower().startswith("http://"):
         return "https://" + u[len("http://"):]
     return u
+
+
+_MAX_PREFETCH_IMG_BYTES = 15 * 1024 * 1024
+_ALLOWED_IMG_HOST_ONLY_RE = re.compile(
+    rf"^(?:[a-z0-9-]+\.)*(?:{ALLOWED_IMG_HOSTS})$",
+    re.I,
+)
+
+
+def _is_safe_img_hop(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host or not _ALLOWED_IMG_HOST_ONLY_RE.fullmatch(host):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    try:
+        for res in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80)):
+            ip_str = res[4][0].split("%", 1)[0]
+            ip = ipaddress.ip_address(ip_str)
+            if ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+                return False
+    except OSError:
+        # 离线/Mock 环境下 DNS 不可达时由下游请求决定，允许域名白名单继续走 Mock/Transport
+        pass
+    return True
 
 
 def prefetch_and_inline_images(questions: list[Question]) -> list[Question]:
@@ -82,8 +115,18 @@ def prefetch_and_inline_images(questions: list[Question]) -> list[Question]:
 
     def _fetch_one(fetch_url: str) -> tuple[str, Optional[str]]:
         try:
-            resp = _get_session().get(fetch_url, timeout=20.0, retries=2)
-            if resp.status_code != 200 or not resp.content:
+            sess = _get_session()
+            cur_url = fetch_url
+            resp = None
+            for _hop in range(6):
+                if not _is_safe_img_hop(cur_url):
+                    return fetch_url, None
+                resp = sess.get(cur_url, timeout=20.0, retries=2, follow_redirects=False)
+                if 300 <= resp.status_code < 400 and resp.headers.get("location"):
+                    cur_url = _norm_img_url(urljoin(cur_url, resp.headers["location"]))
+                    continue
+                break
+            if resp is None or resp.status_code != 200 or not resp.content or len(resp.content) > _MAX_PREFETCH_IMG_BYTES:
                 return fetch_url, None
             mime = sniff_image_mime(resp.content)
             if not mime and resp.content.lstrip()[:64].lower().startswith((b"<svg", b"<?xml")):
@@ -241,22 +284,30 @@ class _CdpSession:
         self.seq += 1
         cid = self.seq
         self.ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
-        while True:
+        deadline = time.monotonic() + 90.0
+        while time.monotonic() < deadline:
             msg = json.loads(self.ws.recv())
             if msg.get("id") == cid:
                 if "error" in msg:
                     raise RuntimeError(f"CDP {method} 失败: {msg['error']}")
                 return msg.get("result", {})
+        raise RuntimeError(f"CDP {method} 响应超时")
 
     def render_pdf(self, html: str, idx: int = 0) -> bytes:
         assert self.user_data is not None
         html_file = self.user_data / f"doc_{idx}.html"
         html_file.write_text(html, encoding="utf-8")
         try:
-            self.call("Page.navigate", {"url": html_file.as_uri()})
-            for _ in range(120):
-                st = self.call("Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True})
-                if st.get("result", {}).get("value") == "complete":
+            target_url = html_file.as_uri()
+            self.call("Page.navigate", {"url": target_url})
+            target_name = html_file.name
+            for _ in range(160):
+                st = self.call(
+                    "Runtime.evaluate",
+                    {"expression": "({href: location.href, rs: document.readyState})", "returnByValue": True},
+                )
+                v = st.get("result", {}).get("value") or {}
+                if v.get("rs") == "complete" and target_name in str(v.get("href") or ""):
                     break
                 time.sleep(0.05)
 
@@ -357,7 +408,7 @@ def init_qt_pdf_bridge(parent=None):
             tmp_html_path = Path(html_p)
             tmp_html_path.write_text(html, encoding="utf-8")
 
-            finished = {"done": False}
+            finished = {"done": False, "printing": False}
 
             def finish(pdf_bytes: bytes | None = None, err: str | None = None):
                 if finished["done"]:
@@ -369,8 +420,11 @@ def init_qt_pdf_bridge(parent=None):
                     tmp_html_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-                view.close()
-                view.deleteLater()
+                try:
+                    view.close()
+                    view.deleteLater()
+                except Exception:
+                    pass
                 ev.set()
 
             def on_pdf_done(_path: str, ok: bool, tmp_path: Path):
@@ -399,7 +453,7 @@ def init_qt_pdf_bridge(parent=None):
                 attempts = {"n": 0}
 
                 def poll():
-                    if finished["done"]:
+                    if finished["done"] or finished["printing"]:
                         timer.stop()
                         return
                     attempts["n"] += 1
@@ -409,13 +463,14 @@ def init_qt_pdf_bridge(parent=None):
                         return
 
                     def on_val(res):
-                        if not res or finished["done"]:
+                        if not res or finished["done"] or finished["printing"]:
                             return
                         if isinstance(res, str):
                             try:
                                 res = json.loads(res)
                             except Exception:
                                 return
+                        finished["printing"] = True
                         timer.stop()
                         if not isinstance(res, dict) or not res.get("ok"):
                             finish(err=(res or {}).get("error") or "PDF 内容完整性校验失败")
@@ -437,6 +492,11 @@ def init_qt_pdf_bridge(parent=None):
                 timer.timeout.connect(poll)
                 timer.start(50)
 
+            watchdog = QTimer(page)
+            watchdog.setSingleShot(True)
+            watchdog.timeout.connect(lambda: finish(err="内置 PDF 渲染加载超时"))
+            watchdog.start(120000)
+            page.renderProcessTerminated.connect(lambda *_a: finish(err="内置渲染进程意外终止"))
             page.loadFinished.connect(lambda ok: start_verify() if ok else finish(err="HTML 内容加载失败"))
             page.load(QUrl.fromLocalFile(str(tmp_html_path)))
 
@@ -484,8 +544,13 @@ def export_questions_to_pdf(
     eff_kernel = kernel or (str(browser_type).lower() if browser_type else None)
     html = build_export_document_html(items, variant=variant, title=title, smart_pagination=smart_pagination)
     pdf_bytes = render_html_to_pdf_bytes(html, kernel=eff_kernel)
-    safe_name = filename if filename.lower().endswith(".pdf") else f"{filename}.pdf"
-    pdf_path = out / safe_name
+    out_res = out.resolve()
+    raw_name = Path(str(filename or "output.pdf")).name
+    base_stem = safe_archive_segment(Path(raw_name).stem or "output")
+    safe_name = f"{base_stem}.pdf"
+    pdf_path = (out_res / safe_name).resolve()
+    if pdf_path.parent != out_res:
+        raise ValueError(f"非法的导出文件名：{filename}")
     pdf_path.write_bytes(pdf_bytes)
 
     if progress_callback:

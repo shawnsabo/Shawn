@@ -13,11 +13,13 @@ from ctypes import wintypes
 import os
 import signal
 import subprocess
+import threading
 from pathlib import Path
 
 _JOB_HANDLE: int | None = None
+_JOB_LOCK = threading.Lock()
+_K32 = ctypes.WinDLL("kernel32", use_last_error=True) if os.name == "nt" else None
 
-_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
 _JobObjectExtendedLimitInformation = 9
 
@@ -81,39 +83,40 @@ def _ensure_win32_job() -> int | None:
     global _JOB_HANDLE
     if os.name != "nt":
         return None
-    if _JOB_HANDLE is not None:
-        return _JOB_HANDLE
-    try:
-        k32 = ctypes.windll.kernel32
-        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-        k32.CreateJobObjectW.restype = wintypes.HANDLE
-        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        k32.SetInformationJobObject.restype = wintypes.BOOL
-        k32.CloseHandle.argtypes = [wintypes.HANDLE]
-        k32.CloseHandle.restype = wintypes.BOOL
+    with _JOB_LOCK:
+        if _JOB_HANDLE is not None:
+            return _JOB_HANDLE
+        try:
+            k32 = _K32
+            if k32 is None:
+                return None
+            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            k32.CreateJobObjectW.restype = wintypes.HANDLE
+            k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+            k32.SetInformationJobObject.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
 
-        h_job = k32.CreateJobObjectW(None, None)
-        if not h_job:
+            h_job = k32.CreateJobObjectW(None, None)
+            if not h_job:
+                return None
+
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = k32.SetInformationJobObject(
+                h_job,
+                _JobObjectExtendedLimitInformation,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if not ok:
+                k32.CloseHandle(h_job)
+                return None
+
+            _JOB_HANDLE = int(h_job)
+            return _JOB_HANDLE
+        except Exception:
             return None
-
-        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-        info.BasicLimitInformation.LimitFlags = (
-            _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_BREAKAWAY_OK
-        )
-        ok = k32.SetInformationJobObject(
-            h_job,
-            _JobObjectExtendedLimitInformation,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
-        )
-        if not ok:
-            k32.CloseHandle(h_job)
-            return None
-
-        _JOB_HANDLE = int(h_job)
-        return _JOB_HANDLE
-    except Exception:
-        return None
 
 
 def bind_background_process(proc: subprocess.Popen | None) -> bool:
@@ -126,12 +129,15 @@ def bind_background_process(proc: subprocess.Popen | None) -> bool:
     if not h_job:
         return False
     try:
-        k32 = ctypes.windll.kernel32
+        k32 = _K32
+        if k32 is None:
+            return False
         k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         k32.AssignProcessToJobObject.restype = wintypes.BOOL
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.OpenProcess.restype = wintypes.HANDLE
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
 
         raw_handle = getattr(proc, "_handle", None)
         if raw_handle:
@@ -159,12 +165,6 @@ def terminate_process_tree(proc: subprocess.Popen | None, timeout: float = 2.5) 
 
     if os.name == "nt" and pid:
         try:
-            proc.terminate()
-            proc.wait(timeout=min(1.0, max(0.2, timeout * 0.4)))
-            return
-        except Exception:
-            pass
-        try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
@@ -173,6 +173,12 @@ def terminate_process_tree(proc: subprocess.Popen | None, timeout: float = 2.5) 
                 timeout=3.0,
                 creationflags=flags,
             )
+        except Exception:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=min(1.0, max(0.2, timeout * 0.4)))
         except Exception:
             pass
         try:

@@ -300,17 +300,44 @@ object AiKnowledgeEngine {
         }
     }
 
-    private fun extractXmlTextFromZip(zipBytes: ByteArray, prefix: String, tagLocal: String): String {
+        private fun safeReadZipXmlBounded(zis: ZipInputStream, totalUsed: IntArray): ByteArray {
+            val baos = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var entryBytes = 0
+            val maxEntry = 12 * 1024 * 1024
+            val maxTotal = 28 * 1024 * 1024
+            while (true) {
+                val n = zis.read(buf)
+                if (n <= 0) break
+                entryBytes += n
+                totalUsed[0] += n
+                require(entryBytes <= maxEntry && totalUsed[0] <= maxTotal) {
+                    "笔记文档体积超出安全上限"
+                }
+                baos.write(buf, 0, n)
+            }
+            return baos.toByteArray()
+        }
+
+        private fun extractXmlTextFromZip(zipBytes: ByteArray, prefix: String, tagLocal: String): String {
         val entries = sortedMapOf<String, ByteArray>()
+        val totalUsed = intArrayOf(0)
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             while (true) {
                 val e = zis.nextEntry ?: break
-                if (e.name.startsWith(prefix) && e.name.endsWith(".xml")) {
-                    entries[e.name] = zis.readBytes()
+                if (!e.isDirectory && e.name.startsWith(prefix) && e.name.endsWith(".xml")) {
+                    entries[e.name] = safeReadZipXmlBounded(zis, totalUsed)
                 }
             }
         }
-        val dbf = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val dbf = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { isXIncludeAware = false }
+            runCatching { isExpandEntityReferences = false }
+        }
         val lines = mutableListOf<String>()
         for ((name, xmlBytes) in entries) {
             runCatching {
@@ -1039,6 +1066,18 @@ object AiKnowledgeEngine {
 
     // ── 5. Multimodal Cloud / LAN AI Client + Tutor + CoT Variant Guard ───────
 
+    private fun isPrivateOrLocalHttpUrl(urlStr: String): Boolean {
+        val host = runCatching { java.net.URI(urlStr).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host.endsWith(".local")) return true
+        if (host.startsWith("10.") || host.startsWith("192.168.")) return true
+        val m = Regex("""^172\.(\d+)\.""").find(host)
+        if (m != null) {
+            val second = m.groupValues[1].toIntOrNull() ?: 0
+            if (second in 16..31) return true
+        }
+        return false
+    }
+
     private fun callChatCompletions(
         config: MobileAiConfig,
         messages: JSONArray,
@@ -1046,6 +1085,9 @@ object AiKnowledgeEngine {
     ): String {
         val base = config.baseUrl.trim().trimEnd('/')
         require(base.startsWith("http://") || base.startsWith("https://")) { "请填写合法的 AI 服务地址（http/https）" }
+        if (base.startsWith("http://") && !isPrivateOrLocalHttpUrl(base)) {
+            error("出于安全考虑，公网 AI 接口必须使用 https:// 加密连接（仅局域网 192.168.x.x / localhost 允许 http://）")
+        }
         val endpoint = if (base.endsWith("/chat/completions")) base
         else if (base.endsWith("/v1") || base.contains("/api/v3")) "$base/chat/completions"
         else "$base/v1/chat/completions"
@@ -1396,25 +1438,34 @@ object AiKnowledgeEngine {
             }
             for (nid in tp.noteIds) {
                 val ni = nMap[nid]
-                if (ni != null && ni.sourceType == "image" && ni.imageDataUri.isNotEmpty()) {
-                    sb.append("<div style='margin-top:6px;'><img src='${ni.imageDataUri}' alt='${escapeHtml(ni.title)}'/></div>")
+                if (ni != null && ni.sourceType == "image" && Regex("^data:image/(?:png|jpe?g|webp|gif|bmp);base64,", RegexOption.IGNORE_CASE).containsMatchIn(ni.imageDataUri)) {
+                    sb.append("<div style='margin-top:6px;'><img src='${escapeHtml(ni.imageDataUri)}' alt='${escapeHtml(ni.title)}'/></div>")
                 }
             }
             sb.append("</div>")
+
+            fun safeRich(raw: String): String {
+                val t = raw.trim()
+                if (t.isEmpty()) return ""
+                if ('<' !in t) return escapeHtml(t)
+                return runCatching { Integrity.sanitizeRichHtml(t) }.getOrElse {
+                    escapeHtml(t.replace(Regex("<[^>]+>"), "").trim())
+                }
+            }
 
             if (layoutMode != FusedLayoutMode.SPLIT) {
                 val endKeyRows = mutableListOf<String>()
                 tp.questionIds.mapNotNull { qMap[it] }.forEachIndexed { qIdx, q ->
                     sb.append("<article><div><strong>第 ${qIdx + 1} 题</strong>（${escapeHtml(q.questionType)}） ")
-                        .append(prettifyMathText(q.subjectHtml)).append("</div>")
+                        .append(prettifyMathText(safeRich(q.subjectHtml))).append("</div>")
                     q.options.forEachIndexed { oIdx, o ->
                         val cls = if (showInlineAns && o.isTrue) "opt opt-true" else "opt"
-                        sb.append("<div class='$cls'>${'A' + oIdx}. ${prettifyMathText(o.html)}</div>")
+                        sb.append("<div class='$cls'>${'A' + oIdx}. ${prettifyMathText(safeRich(o.html))}</div>")
                     }
                     if (showInlineAns) {
                         sb.append("<div class='ans'>答案：${escapeHtml(prettifyMathText(FormatConverter.htmlToPlainText(q.answer)))}</div>")
                         if (q.analysisHtml.isNotBlank()) {
-                            sb.append("<div style='font-size:9.5pt;color:#57544e;'>解析：${prettifyMathText(q.analysisHtml)}</div>")
+                            sb.append("<div style='font-size:9.5pt;color:#57544e;'>解析：${prettifyMathText(safeRich(q.analysisHtml))}</div>")
                         }
                     } else if (layoutMode == FusedLayoutMode.COMPACT_ANSWERS_END && variant != AnswerVariant.WITHOUT_ANSWERS) {
                         endKeyRows.add("${qIdx + 1}. ${prettifyMathText(FormatConverter.htmlToPlainText(q.answer))}")
@@ -1428,13 +1479,21 @@ object AiKnowledgeEngine {
             }
         }
         if (layoutMode == FusedLayoutMode.SPLIT) {
+            fun safeRichSplit(raw: String): String {
+                val t = raw.trim()
+                if (t.isEmpty()) return ""
+                if ('<' !in t) return escapeHtml(t)
+                return runCatching { Integrity.sanitizeRichHtml(t) }.getOrElse {
+                    escapeHtml(t.replace(Regex("<[^>]+>"), "").trim())
+                }
+            }
             sb.append("<h2>第二部分 · 分考点配套真题精练</h2>")
             topics.forEachIndexed { tIdx, tp ->
                 sb.append("<h3>${tIdx + 1}. ${escapeHtml(tp.name)}</h3>")
                 tp.questionIds.mapNotNull { qMap[it] }.forEachIndexed { qIdx, q ->
-                    sb.append("<article><div><strong>${qIdx + 1}.</strong>（${escapeHtml(q.questionType)}）${prettifyMathText(q.subjectHtml)}</div>")
+                    sb.append("<article><div><strong>${qIdx + 1}.</strong>（${escapeHtml(q.questionType)}）${prettifyMathText(safeRichSplit(q.subjectHtml))}</div>")
                     q.options.forEachIndexed { oIdx, o ->
-                        sb.append("<div class='opt'>${'A' + oIdx}. ${prettifyMathText(o.html)}</div>")
+                        sb.append("<div class='opt'>${'A' + oIdx}. ${prettifyMathText(safeRichSplit(o.html))}</div>")
                     }
                     if (variant != AnswerVariant.WITHOUT_ANSWERS) {
                         sb.append("<div class='ans'>答案：${escapeHtml(prettifyMathText(FormatConverter.htmlToPlainText(q.answer)))}</div>")
@@ -1513,12 +1572,14 @@ main{max-width:860px;margin:14px auto;padding:0 12px 40px;}
 <button class="btn" id="mQuiz" onclick="setMode('quiz')">✍️ 自测刷题模式</button></div></header>
 <main id="main"></main>
 <script>const DATA=$safeJson;let MODE='study';const PICK={},DRAFT={},REV={},MARK={};
-function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/'/g,'&#39;');}
 function setMode(m){MODE=m;document.getElementById('mStudy').classList.toggle('active',m==='study');document.getElementById('mQuiz').classList.toggle('active',m==='quiz');render();}
 function pick(qid,i,multi){if(MODE!=='quiz')return;if(!multi){PICK[qid]=[i];render();return;}if(PICK[qid])return;const s=new Set(DRAFT[qid]||[]);s.has(i)?s.delete(i):s.add(i);DRAFT[qid]=Array.from(s);render();}
 function subM(qid){if((DRAFT[qid]||[]).length){PICK[qid]=DRAFT[qid].slice().sort();render();}}
 function markO(qid,ok){REV[qid]=true;MARK[qid]=!!ok;render();}
-function render(){let tot=0,right=0,done=0;document.getElementById('main').innerHTML=DATA.topics.map((t,ti)=>`<section class="card"><h2>${'$'}{ti+1}. ${'$'}{esc(t.name)} <small style="color:var(--jade)">[${'$'}{esc(t.importance)}]</small></h2><div class="note">${'$'}{t.summary_html||''}${'$'}{t.formulas.length?'<div><b>公式：</b>'+t.formulas.map(esc).join(' ； ')+'</div>':''}</div>`+t.questions.map((q,qi)=>{tot++;const has=q.options.length>0,p=PICK[q.id],d=DRAFT[q.id]||[];let show=MODE==='study';if(has&&p!==undefined){done++;show=true;const tr=q.options.map((o,k)=>o.is_true?k:-1).filter(k=>k>=0);if(p.length===tr.length&&p.every((v,k)=>v===tr[k]))right++;}else if(!has&&MARK[q.id]!==undefined){done++;show=true;if(MARK[q.id])right++;}else if(!has&&REV[q.id])show=true;return `<div class="q"><div><b>#${'$'}{qi+1} [${'$'}{esc(q.type)}]</b> ${'$'}{esc(q.stem)}</div>`+q.options.map((o,oi)=>{let c='opt';if(show&&o.is_true)c+=' right';else if(p&&p.includes(oi)&&!o.is_true)c+=' wrong';else if(!p&&d.includes(oi))c+=' draft';return `<button class="${'$'}{c}" onclick="pick('${'$'}{esc(q.id)}',${'$'}{oi},${'$'}{q.is_multi})">${'$'}{o.label}. ${'$'}{esc(o.text)}</button>`;}).join('')+(MODE==='quiz'&&has&&q.is_multi&&!p?`<button class="btn" onclick="subM('${'$'}{esc(q.id)}')">确认多选答案</button>`:'')+(MODE==='quiz'&&!has&&MARK[q.id]===undefined?`<div style="margin-top:6px;display:flex;gap:6px;"><button class="btn" onclick="REV['${'$'}{esc(q.id)}']=true;render()">对照答案</button><button class="btn" onclick="markO('${'$'}{esc(q.id)}',true)">✅ 我答对了</button><button class="btn" onclick="markO('${'$'}{esc(q.id)}',false)">❌ 记入待复习</button></div>`:'')+(show?`<div class="ans-box"><b>答案：</b>${'$'}{esc(q.answer)}${'$'}{q.analysis?'<br><b>解析：</b>'+esc(q.analysis):''}</div>`:'')+`</div>`;}).join('')+`</section>`).join('');document.getElementById('stat').textContent=MODE==='quiz'?`已判分 ${'$'}{done}/${'$'}{tot} · 正确 ${'$'}{right} 题`:`共 ${'$'}{DATA.topics.length} 考点 / ${'$'}{tot} 题`;}render();
+function render(){let tot=0,right=0,done=0;document.getElementById('main').innerHTML=DATA.topics.map((t,ti)=>`<section class="card"><h2>${'$'}{ti+1}. ${'$'}{esc(t.name)} <small style="color:var(--jade)">[${'$'}{esc(t.importance)}]</small></h2><div class="note">${'$'}{t.summary_html||''}${'$'}{t.formulas.length?'<div><b>公式：</b>'+t.formulas.map(esc).join(' ； ')+'</div>':''}</div>`+t.questions.map((q,qi)=>{tot++;const has=q.options.length>0,p=PICK[q.id],d=DRAFT[q.id]||[];let show=MODE==='study';if(has&&p!==undefined){done++;show=true;const tr=q.options.map((o,k)=>o.is_true?k:-1).filter(k=>k>=0);if(p.length===tr.length&&p.every((v,k)=>v===tr[k]))right++;}else if(!has&&MARK[q.id]!==undefined){done++;show=true;if(MARK[q.id])right++;}else if(!has&&REV[q.id])show=true;return `<div class="q"><div><b>#${'$'}{qi+1} [${'$'}{esc(q.type)}]</b> ${'$'}{esc(q.stem)}</div>`+q.options.map((o,oi)=>{let c='opt';if(show&&o.is_true)c+=' right';else if(p&&p.includes(oi)&&!o.is_true)c+=' wrong';else if(!p&&d.includes(oi))c+=' draft';return `<button class="${'$'}{c}" data-act="pick" data-qid="${'$'}{esc(q.id)}" data-oi="${'$'}{oi}" data-multi="${'$'}{q.is_multi?'1':'0'}">${'$'}{o.label}. ${'$'}{esc(o.text)}</button>`;}).join('')+(MODE==='quiz'&&has&&q.is_multi&&!p?`<button class="btn" data-act="subm" data-qid="${'$'}{esc(q.id)}">确认多选答案</button>`:'')+(MODE==='quiz'&&!has&&MARK[q.id]===undefined?`<div style="margin-top:6px;display:flex;gap:6px;"><button class="btn" data-act="rev" data-qid="${'$'}{esc(q.id)}">对照答案</button><button class="btn" data-act="markok" data-qid="${'$'}{esc(q.id)}">✅ 我答对了</button><button class="btn" data-act="markbad" data-qid="${'$'}{esc(q.id)}">❌ 记入错题本</button></div>`:'')+(show?`<div class="ans-box"><b>答案：</b>${'$'}{esc(q.answer)}${'$'}{q.analysis?'<br><b>解析：</b>'+esc(q.analysis):''}</div>`:'')+`</div>`;}).join('')+`</section>`).join('');document.getElementById('stat').textContent=MODE==='quiz'?`已判分 ${'$'}{done}/${'$'}{tot} · 正确 ${'$'}{right} 题`:`共 ${'$'}{DATA.topics.length} 考点 / ${'$'}{tot} 题`;}
+document.getElementById('main').addEventListener('click',function(e){const b=e.target&&e.target.closest?e.target.closest('button[data-act]'):null;if(!b)return;const a=b.getAttribute('data-act'),qid=b.getAttribute('data-qid')||'';if(a==='pick')pick(qid,Number(b.getAttribute('data-oi')),b.getAttribute('data-multi')==='1');else if(a==='subm')subM(qid);else if(a==='rev'){REV[qid]=true;render();}else if(a==='markok')markO(qid,true);else if(a==='markbad')markO(qid,false);});
+render();
 </script></body></html>"""
         return html.toByteArray(Charsets.UTF_8)
     }

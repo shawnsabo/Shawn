@@ -454,8 +454,9 @@ object WebPlatformExtractor {
         for (i in 0 until numSub) {
             val sRec = cmapOff + 4 + i * 8
             if (sRec + 8 > ttfBytes.size) break
-            val subOff = cmapOff + buf.getInt(sRec + 4)
-            if (subOff + 14 > ttfBytes.size) continue
+            val subOffLong = (cmapOff.toLong() and 0xFFFFFFFFL) + (buf.getInt(sRec + 4).toLong() and 0xFFFFFFFFL)
+            if (subOffLong < 0L || subOffLong + 14L > ttfBytes.size.toLong()) continue
+            val subOff = subOffLong.toInt()
             val fmt = buf.getShort(subOff).toInt() and 0xFFFF
             if (fmt == 4) {
                 val segCount = (buf.getShort(subOff + 6).toInt() and 0xFFFF) shr 1
@@ -513,8 +514,10 @@ object WebPlatformExtractor {
         return try {
             Integrity.sanitizeRichHtml(t)
         } catch (e: IllegalArgumentException) {
-            if (e.message?.contains("图片来源不在允许域") == true) throw e
-            t.replace(Regex("<(?!img\\b)[^>]+>", RegexOption.IGNORE_CASE), "").trim()
+            val msg = e.message.orEmpty()
+            if ("图片来源不在允许域" in msg || "暂不支持富文本标签" in msg) throw e
+            val stripped = t.replace(Regex("<[^>]+>"), "").trim()
+            if (stripped.isEmpty()) "" else android.text.Html.escapeHtml(stripped)
         }
     }
 
@@ -556,6 +559,7 @@ object WebPlatformExtractor {
             .trim().ifBlank { "网页捕获" }
         val items = payload.optJSONArray("items") ?: JSONArray()
         val questions = mutableListOf<QuestionItem>()
+        val seenIds = HashSet<String>()
 
         for (i in 0 until items.length()) {
             val it = items.optJSONObject(i) ?: continue
@@ -594,10 +598,17 @@ object WebPlatformExtractor {
                 if (ltrs.isNotEmpty()) opts.mapIndexed { idx, o -> o.copy(isTrue = "${'A' + idx}" in ltrs) } else opts
             } else opts
 
+            val rawQid = it.optString("id").trim().ifBlank { "web:${i + 1}" }
+            var uniqueQid = rawQid
+            var seq = 2
+            while (!seenIds.add(uniqueQid)) {
+                uniqueQid = "${rawQid}_$seq"
+                seq++
+            }
             val chap = applyGlyphMapToHtml(it.optString("chapterName", title), mapping).trim().ifBlank { title }
             questions.add(
                 QuestionItem(
-                    id = it.optString("id", "web:${i + 1}"),
+                    id = uniqueQid,
                     questionType = qtype,
                     subjectHtml = stemClean,
                     answer = ansClean,

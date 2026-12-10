@@ -192,13 +192,15 @@ class NoteItem:
 
     @classmethod
     def from_dict(cls, d: dict) -> NoteItem:
+        raw_uri = str(d.get("image_data_uri") or "").strip()
+        safe_uri = raw_uri if re.match(r"^data:image/(?:png|jpe?g|webp|gif|bmp);base64,[A-Za-z0-9+/=\s]+$", raw_uri, re.I) else ""
         return cls(
             id=str(d.get("id") or uuid.uuid4().hex[:10]),
             title=str(d.get("title") or "课堂笔记"),
             source_type=str(d.get("source_type") or "txt"),
             source_path=str(d.get("source_path") or ""),
             raw_text=str(d.get("raw_text") or ""),
-            image_data_uri=str(d.get("image_data_uri") or ""),
+            image_data_uri=safe_uri,
             ocr_summary=str(d.get("ocr_summary") or ""),
             key_points=[str(x) for x in (d.get("key_points") or []) if str(x).strip()],
             formulas=[str(x) for x in (d.get("formulas") or []) if str(x).strip()],
@@ -844,19 +846,25 @@ def _candidate_cli_dirs() -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
+_ALLOWED_CLI_NAMES = frozenset({"workbuddy", "codebuddy", "qwen"})
+
+
 def _resolve_cli_command(preferred: str = "") -> str:
     names = []
     pref = (preferred or "").strip()
     if pref:
-        if Path(pref).is_file():
-            return str(Path(pref))
-        names.append(pref)
+        stem = Path(pref).stem.lower()
+        if stem in _ALLOWED_CLI_NAMES:
+            p = Path(pref)
+            if p.is_file() and p.suffix.lower() in (".exe", ".cmd", ".bat", ""):
+                return str(p)
+            names.append(stem)
     for fallback in ("workbuddy", "codebuddy", "qwen"):
         if fallback not in names:
             names.append(fallback)
     for name in names:
         hit = shutil.which(name)
-        if hit:
+        if hit and Path(hit).stem.lower() in _ALLOWED_CLI_NAMES:
             return hit
         for d in _candidate_cli_dirs():
             for ext in (".cmd", ".exe", ".bat", ""):
@@ -3370,7 +3378,8 @@ def export_knowledge_to_interactive_html(
 <button class="btn active" id="mStudy" onclick="setMode('study')">📖 背题精讲模式</button><button class="btn" id="mQuiz" onclick="setMode('quiz')">✍️ 自测刷题模式</button></div></div>
 <div class="wrap"><nav class="toc" id="toc"></nav><main id="main"></main></div>
 <script>const DATA={safe_json};let MODE='study';const USER_PICK={{}};const MULTI_DRAFT={{}};const REVEALED={{}};const SELF_MARK={{}};
-function esc(s){{return String(s||'').replace(/[&<>"]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));}}
+function esc(s){{return String(s||'').replace(/[&<>"]/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c])).replace(/'/g,'&#39;');}}
+function safeUri(u){{return /^data:image\\/(?:png|jpe?g|webp|gif|bmp);base64,/i.test(String(u||''))?String(u):'';}}
 function setMode(m){{MODE=m;document.getElementById('mStudy').classList.toggle('active',m==='study');document.getElementById('mQuiz').classList.toggle('active',m==='quiz');render();}}
 function pickOpt(qid,idx,isMulti){{
   if(MODE!=='quiz')return;
@@ -3387,7 +3396,7 @@ function render(){{
   toc.innerHTML='<div style="font-weight:700;font-size:13px;margin-bottom:8px;">考点目录</div>'+DATA.topics.map((t,i)=>`<a href="#t_${{i}}">${{i+1}}. ${{esc(t.name)}} (${{t.questions.length}}题)</a>`).join('');
   main.innerHTML=DATA.topics.map((t,ti)=>`<section class="card" id="t_${{ti}}"><h2 style="margin:0 0 8px;font-size:16px;">${{ti+1}}. ${{esc(t.name)}} <small style="color:var(--jade);">[${{esc(t.importance)}}]</small></h2>`
     +(t.summary_html||t.formulas.length?`<div class="note">${{t.summary_html||''}}${{t.formulas.length?'<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--line);"><b>核心公式：</b>'+t.formulas.map(f=>`<code class="md-code">${{esc(f)}}</code>`).join(' · ')+'</div>':''}}</div>`:'')
-    +(t.images||[]).map(im=>`<figure style="display:inline-block;margin:4px 8px 8px 0;"><img src="${{esc(im.uri)}}" style="max-width:280px;border-radius:6px;border:1px solid var(--line);"><figcaption style="font-size:11px;color:var(--muted);">${{esc(im.title)}}</figcaption></figure>`).join('')
+    +(t.images||[]).filter(im=>safeUri(im.uri)).map(im=>`<figure style="display:inline-block;margin:4px 8px 8px 0;"><img src="${{esc(safeUri(im.uri))}}" style="max-width:280px;border-radius:6px;border:1px solid var(--line);"><figcaption style="font-size:11px;color:var(--muted);">${{esc(im.title)}}</figcaption></figure>`).join('')
     +t.questions.map((q,qi)=>{{
       tot++;const hasOpts=q.options&&q.options.length>0;
       const picked=USER_PICK[q.id];const draft=MULTI_DRAFT[q.id]||[];
@@ -3401,9 +3410,9 @@ function render(){{
       }}else if(!hasOpts&&REVEALED[q.id]){{showAns=true;}}
       let ctrl='';
       if(MODE==='quiz'&&hasOpts&&q.is_multi&&picked===undefined){{
-        ctrl=`<button class="mini-btn" onclick="submitMulti('${{esc(q.id)}}')">确认多选答案</button>`;
+        ctrl=`<button class="mini-btn" data-act="submit-multi" data-qid="${{esc(q.id)}}">确认多选答案</button>`;
       }}else if(MODE==='quiz'&&!hasOpts){{
-        ctrl=REVEALED[q.id]?`<button class="mini-btn" onclick="markOpen('${{esc(q.id)}}',true)">✅ 我答对了</button><button class="mini-btn" onclick="markOpen('${{esc(q.id)}}',false)">❌ 记入待复习</button>`:`<button class="mini-btn" onclick="revealOpen('${{esc(q.id)}}')">👁 对照标准答案与解析</button>`;
+        ctrl=REVEALED[q.id]?`<button class="mini-btn" data-act="mark-ok" data-qid="${{esc(q.id)}}">✅ 我答对了</button><button class="mini-btn" data-act="mark-bad" data-qid="${{esc(q.id)}}">❌ 记入错题本</button>`:`<button class="mini-btn" data-act="reveal" data-qid="${{esc(q.id)}}">👁 对照标准答案与解析</button>`;
       }}
       return `<div class="q"><div><b>#${{qi+1}} [${{esc(q.type)}}]</b> ${{esc(q.stem)}}</div>`
         +q.options.map((o,oi)=>{{
@@ -3411,13 +3420,23 @@ function render(){{
           if(showAns&&o.is_true)cls+=' ok';
           else if(MODE==='quiz'&&picked&&picked.includes(oi)&&!o.is_true)cls+=' bad';
           else if(MODE==='quiz'&&!picked&&draft.includes(oi))cls+=' sel';
-          return `<button class="${{cls}}" onclick="pickOpt('${{esc(q.id)}}',${{oi}},${{!!q.is_multi}})">${{esc(o.label)}}. ${{esc(o.text)}}</button>`;
+          return `<button class="${{cls}}" data-act="pick-opt" data-qid="${{esc(q.id)}}" data-oi="${{oi}}" data-multi="${{q.is_multi?'1':'0'}}">${{esc(o.label)}}. ${{esc(o.text)}}</button>`;
         }}).join('')
         +ctrl
         +`<div class="ans ${{showAns?'show':''}}"><b>答案：</b>${{esc(q.answer)}}${{q.analysis?'<br><b>解析：</b>'+esc(q.analysis):''}}</div></div>`;
     }}).join('')+'</section>').join('');
   document.getElementById('stat').textContent=MODE==='quiz'?`已判分 ${{done}}/${{tot}} · 正确 ${{right}} 题`:`共 ${{DATA.topics.length}} 考点 / ${{tot}} 题`;
 }}
+document.getElementById('main').addEventListener('click',function(e){{
+  const btn=e.target&&e.target.closest?e.target.closest('button[data-act]'):null;
+  if(!btn)return;
+  const act=btn.getAttribute('data-act'),qid=btn.getAttribute('data-qid')||'';
+  if(act==='pick-opt')pickOpt(qid,Number(btn.getAttribute('data-oi')),btn.getAttribute('data-multi')==='1');
+  else if(act==='submit-multi')submitMulti(qid);
+  else if(act==='reveal')revealOpen(qid);
+  else if(act==='mark-ok')markOpen(qid,true);
+  else if(act==='mark-bad')markOpen(qid,false);
+}});
 render();</script></body></html>"""
     out = Path(html_path)
     out.parent.mkdir(parents=True, exist_ok=True)

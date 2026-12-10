@@ -3,10 +3,16 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("知卷 · AI 备考工坊 卸载程序")]
+[assembly: AssemblyProduct("知卷 · AI 备考工坊")]
+[assembly: AssemblyVersion("5.5.0.0")]
+[assembly: AssemblyFileVersion("5.5.0.0")]
 
 namespace CCTRCloudSetup
 {
@@ -40,9 +46,16 @@ namespace CCTRCloudSetup
             string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (quiet)
             {
-                PerformUninstall(installDir, purgeData, _ => { });
-                ScheduleSelfDelete(installDir);
-                return 0;
+                try
+                {
+                    PerformUninstall(installDir, purgeData, _ => { });
+                    ScheduleSelfDelete(installDir);
+                    return 0;
+                }
+                catch
+                {
+                    return 1;
+                }
             }
 
             using (var form = new UninstallForm(installDir))
@@ -181,10 +194,27 @@ namespace CCTRCloudSetup
                 string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                 if (!string.IsNullOrWhiteSpace(userProf))
                 {
-                    string downloads = Path.GetFullPath(Path.Combine(userProf, "Downloads")).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    if (string.Equals(norm, downloads, StringComparison.OrdinalIgnoreCase))
+                    foreach (string sub in new[] { "Desktop", "Documents", "Downloads", @"OneDrive\Desktop", @"OneDrive\Documents" })
                     {
-                        return true;
+                        string cand = Path.GetFullPath(Path.Combine(userProf, sub)).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        if (string.Equals(norm, cand, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                foreach (string envName in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
+                {
+                    string od = (Environment.GetEnvironmentVariable(envName) ?? "").Trim();
+                    if (string.IsNullOrEmpty(od)) continue;
+                    foreach (string sub in new[] { "", "Desktop", "Documents", "桌面", "文档" })
+                    {
+                        string cand = Path.GetFullPath(string.IsNullOrEmpty(sub) ? od : Path.Combine(od, sub))
+                            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        if (string.Equals(norm, cand, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
                     }
                 }
                 string tempDir = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -213,35 +243,92 @@ namespace CCTRCloudSetup
             }
         }
 
+        private static bool HasReparsePointBetween(string rootDir, string filePath)
+        {
+            try
+            {
+                string cur = Path.GetDirectoryName(filePath);
+                while (!string.IsNullOrEmpty(cur) && cur.Length >= rootDir.Length)
+                {
+                    if ((File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return true;
+                    }
+                    if (string.Equals(cur.TrimEnd('\\', '/'), rootDir.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                    cur = Path.GetDirectoryName(cur);
+                }
+            }
+            catch
+            {
+                return true;
+            }
+            return false;
+        }
+
         internal static void PerformUninstall(string installDir, bool purgeUserData, Action<string> log)
         {
             log("正在关闭运行中的桌面端进程...");
             KillRunningApp(installDir);
 
-            string desktopShortcut = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                AppDisplayName + ".lnk"
-            );
-            TryDeleteFile(desktopShortcut, log);
-
-            string startMenuDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                AppDisplayName
-            );
-            TryDeleteDir(startMenuDir, log);
-
-            try
-            {
-                Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false);
-                log("已移除 Windows 系统卸载注册表项");
-            }
-            catch (Exception ex)
-            {
-                log("清理注册表提示: " + ex.Message);
-            }
-
             string normInstallDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string fullInstallRoot = normInstallDir + Path.DirectorySeparatorChar;
+
+            // 仅当本目录与系统登记的安装位置一致（或登记缺失但当前目录确有本程序特征）时，才移除全局快捷方式与卸载注册表项
+            bool shouldRemoveGlobalEntries = false;
+            try
+            {
+                using (RegistryKey rk = Registry.CurrentUser.OpenSubKey(UninstallRegPath))
+                {
+                    string regLoc = rk != null ? ((rk.GetValue("InstallLocation") as string) ?? "").Trim() : "";
+                    if (string.IsNullOrEmpty(regLoc))
+                    {
+                        shouldRemoveGlobalEntries = File.Exists(Path.Combine(normInstallDir, "CCTRCloudExportDesktop.exe"))
+                            || File.Exists(Path.Combine(normInstallDir, InstallManifestName));
+                    }
+                    else
+                    {
+                        string normReg = Path.GetFullPath(regLoc).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        shouldRemoveGlobalEntries = string.Equals(normInstallDir, normReg, StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+            }
+            catch
+            {
+                shouldRemoveGlobalEntries = true;
+            }
+
+            if (shouldRemoveGlobalEntries)
+            {
+                string desktopShortcut = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                    AppDisplayName + ".lnk"
+                );
+                TryDeleteFile(desktopShortcut, log);
+
+                string startMenuDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                    AppDisplayName
+                );
+                TryDeleteDir(startMenuDir, log);
+
+                try
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(UninstallRegPath, false);
+                    log("已移除 Windows 系统卸载注册表项");
+                }
+                catch (Exception ex)
+                {
+                    log("清理注册表提示: " + ex.Message);
+                }
+            }
+            else
+            {
+                log("检测到当前目录非主安装目录，保留主安装目录的快捷方式与系统卸载注册表项。");
+            }
+
             string manifestPath = Path.Combine(normInstallDir, InstallManifestName);
 
             if (File.Exists(manifestPath))
@@ -278,10 +365,13 @@ namespace CCTRCloudSetup
                     {
                         continue;
                     }
-
-                    if (File.Exists(targetPath))
+                    if (HasReparsePointBetween(normInstallDir, targetPath))
                     {
-                        TryDeleteFile(targetPath, _ => { });
+                        continue;
+                    }
+
+                    if (File.Exists(targetPath) && TryDeleteFile(targetPath, _ => { }))
+                    {
                         removedCount++;
                     }
 
@@ -299,7 +389,7 @@ namespace CCTRCloudSetup
                 sortedDirs.Sort((a, b) => b.Length.CompareTo(a.Length));
                 foreach (string subDir in sortedDirs)
                 {
-                    if (Directory.Exists(subDir) && IsDirectoryEmpty(subDir))
+                    if (Directory.Exists(subDir) && !HasReparsePointBetween(normInstallDir, Path.Combine(subDir, "x")) && IsDirectoryEmpty(subDir))
                     {
                         try
                         {
@@ -348,46 +438,58 @@ namespace CCTRCloudSetup
                     ? Process.GetCurrentProcess().MainModule.FileName
                     : Path.Combine(normInstallDir, "Uninstall.exe");
                 string manifestPath = Path.Combine(normInstallDir, InstallManifestName);
+                string cmdExe = Path.Combine(Environment.SystemDirectory, "cmd.exe");
 
-                var sb = new StringBuilder();
-                sb.AppendFormat(
-                    "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"{0}\" >nul 2>&1 & del /f /q \"{1}\" >nul 2>&1",
-                    selfExe,
-                    manifestPath
-                );
-                // 仅在目录本身非受保护目录时尝试非递归 rmdir（目录非空时 Windows 会自动拒绝删除）
+                // 通过环境变量 + 延迟变量展开 (!CCTR_*!) 传递路径，彻底杜绝 %VAR% 展开与引号破壳注入
+                string script = "/d /v:on /c \"ping 127.0.0.1 -n 2 >nul & for /L %i in (1,1,10) do @(if exist \"!CCTR_SELF!\" (del /f /q \"!CCTR_SELF!\" >nul 2>&1 & if exist \"!CCTR_SELF!\" ping 127.0.0.1 -n 2 >nul)) & del /f /q \"!CCTR_MANIFEST!\" >nul 2>&1";
                 if (!IsProtectedOrUnsafeRoot(normInstallDir))
                 {
-                    sb.AppendFormat(" & rmdir \"{0}\" >nul 2>&1", normInstallDir);
+                    script += " & rmdir \"!CCTR_DIR!\" >nul 2>&1";
                 }
+                script += "\"";
 
-                Process.Start(new ProcessStartInfo("cmd.exe", sb.ToString())
+                var psi = new ProcessStartInfo(cmdExe, script)
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false,
                     WindowStyle = ProcessWindowStyle.Hidden,
                     WorkingDirectory = Path.GetTempPath(),
-                });
+                };
+                psi.EnvironmentVariables["CCTR_SELF"] = selfExe;
+                psi.EnvironmentVariables["CCTR_MANIFEST"] = manifestPath;
+                psi.EnvironmentVariables["CCTR_DIR"] = normInstallDir;
+                Process.Start(psi);
             }
             catch
             {
             }
         }
 
-        private static void TryDeleteFile(string path, Action<string> log)
+        private static bool TryDeleteFile(string path, Action<string> log)
         {
             try
             {
                 if (File.Exists(path))
                 {
+                    try
+                    {
+                        var attrs = File.GetAttributes(path);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                        {
+                            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+                        }
+                    }
+                    catch { }
                     File.Delete(path);
                     log("已删除: " + path);
+                    return true;
                 }
             }
             catch (Exception ex)
             {
                 log("删除跳过 " + path + ": " + ex.Message);
             }
+            return false;
         }
 
         private static void TryDeleteDir(string path, Action<string> log)
@@ -414,13 +516,37 @@ namespace CCTRCloudSetup
             private readonly Button _btnUninstall;
             private readonly Button _btnCancel;
             private bool _finished;
+            private bool _selfDeleteScheduled;
+
+            private static string FormatDataSizeLabel()
+            {
+                string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cctr_export");
+                if (!Directory.Exists(dataDir))
+                {
+                    return "同时清理缓存、离线 AI 模型与配置目录（当前未占用额外空间）";
+                }
+                long bytes = 0;
+                try
+                {
+                    foreach (string f in Directory.EnumerateFiles(dataDir, "*", SearchOption.AllDirectories))
+                    {
+                        try { bytes += new FileInfo(f).Length; } catch { }
+                    }
+                }
+                catch { }
+                string sizeStr = bytes >= 1024L * 1024 * 1024
+                    ? string.Format("{0:F1} GB", bytes / (1024.0 * 1024.0 * 1024.0))
+                    : string.Format("{0:F1} MB", bytes / (1024.0 * 1024.0));
+                return string.Format("同时清理缓存、本地 AI 模型与题库快照（当前占用 {0}）", sizeStr);
+            }
 
             public UninstallForm(string installDir)
             {
                 _installDir = installDir;
                 Text = "卸载 - 知卷 · AI 备考工坊";
                 try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-                Size = new Size(520, 350);
+                AutoScaleMode = AutoScaleMode.Dpi;
+                Size = new Size(540, 365);
                 StartPosition = FormStartPosition.CenterScreen;
                 FormBorderStyle = FormBorderStyle.FixedDialog;
                 MaximizeBox = false;
@@ -440,29 +566,31 @@ namespace CCTRCloudSetup
                     Text = "安装路径：" + installDir,
                     ForeColor = Color.FromArgb(90, 90, 86),
                     Location = new Point(24, 52),
-                    Size = new Size(455, 36),
+                    Size = new Size(475, 36),
                 };
                 _chkPurge = new CheckBox
                 {
-                    Text = "同时清理本地登录缓存、日志与配置目录 (%USERPROFILE%\\.cctr_export)",
+                    Text = FormatDataSizeLabel(),
                     Location = new Point(24, 92),
-                    Size = new Size(460, 24),
+                    Size = new Size(480, 24),
                     ForeColor = Color.FromArgb(60, 60, 56),
                 };
+                string docsDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                string exportHint = string.IsNullOrWhiteSpace(docsDir) ? "用户文档\\CCTRExport" : Path.Combine(docsDir, "CCTRExport");
                 _logBox = new TextBox
                 {
                     Location = new Point(24, 126),
-                    Size = new Size(456, 122),
+                    Size = new Size(476, 128),
                     Multiline = true,
                     ReadOnly = true,
                     ScrollBars = ScrollBars.Vertical,
                     BackColor = Color.White,
-                    Text = "点击下方「确认卸载」将删除程序文件、快捷方式及系统卸载条目（默认保留已导出的 PDF/ZIP 文档）。",
+                    Text = "点击下方「确认卸载」将按安装清单清理程序文件与快捷方式（您导出的 PDF/Word/Excel 保留在 " + exportHint + "，绝不会删除个人文件）。",
                 };
                 _btnUninstall = new Button
                 {
                     Text = "确认卸载",
-                    Location = new Point(282, 262),
+                    Location = new Point(302, 268),
                     Size = new Size(98, 34),
                     BackColor = Color.FromArgb(185, 28, 28),
                     ForeColor = Color.White,
@@ -472,7 +600,7 @@ namespace CCTRCloudSetup
                 _btnCancel = new Button
                 {
                     Text = "取消",
-                    Location = new Point(390, 262),
+                    Location = new Point(410, 268),
                     Size = new Size(90, 34),
                     BackColor = Color.FromArgb(236, 234, 229),
                     FlatStyle = FlatStyle.Flat,
@@ -488,20 +616,37 @@ namespace CCTRCloudSetup
             {
                 if (_finished)
                 {
-                    ScheduleSelfDelete(_installDir);
+                    if (!_selfDeleteScheduled)
+                    {
+                        _selfDeleteScheduled = true;
+                        ScheduleSelfDelete(_installDir);
+                    }
                     Close();
                     return;
+                }
+                bool purge = _chkPurge.Checked;
+                if (purge)
+                {
+                    var warn = MessageBox.Show(
+                        "勾选彻底清理将一并删除您已下载的离线 AI 模型（数 GB）、本地浏览器内核与登录缓存。\n（您导出的成品文档不受影响）确定要清理吗？",
+                        "确认清理本地数据",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning
+                    );
+                    if (warn != DialogResult.Yes)
+                    {
+                        return;
+                    }
                 }
                 _btnUninstall.Enabled = false;
                 _btnCancel.Enabled = false;
                 _chkPurge.Enabled = false;
                 _logBox.Clear();
-                bool purge = _chkPurge.Checked;
                 await Task.Run(() =>
                 {
                     PerformUninstall(_installDir, purge, line =>
                     {
-                        if (!IsDisposed)
+                        if (!IsDisposed && IsHandleCreated)
                         {
                             BeginInvoke((Action)(() => _logBox.AppendText(line + Environment.NewLine)));
                         }
@@ -511,13 +656,14 @@ namespace CCTRCloudSetup
                 _btnUninstall.Text = "完成";
                 _btnUninstall.BackColor = Color.FromArgb(20, 20, 19);
                 _btnUninstall.Enabled = true;
-                _logBox.AppendText(Environment.NewLine + "已成功卸载！点击「完成」即可自动清理残留目录。" + Environment.NewLine);
+                _logBox.AppendText(Environment.NewLine + "已成功卸载！点击「完成」即可自动清理卸载程序。" + Environment.NewLine);
             }
 
             protected override void OnFormClosed(FormClosedEventArgs e)
             {
-                if (_finished)
+                if (_finished && !_selfDeleteScheduled)
                 {
+                    _selfDeleteScheduled = true;
                     ScheduleSelfDelete(_installDir);
                 }
                 base.OnFormClosed(e);

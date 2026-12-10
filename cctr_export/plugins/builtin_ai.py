@@ -4,18 +4,18 @@ from __future__ import annotations
 import atexit
 import concurrent.futures
 import ctypes
-import dataclasses
+from contextlib import contextmanager
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
-import tempfile
 import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 import httpx
 
@@ -253,8 +253,16 @@ def _resolve_model_paths(model_key: str) -> tuple[Path | None, Path | None]:
     sub = mdir / model_key
     mpath = sub / cfg["model_file"]
     mmpath = (sub / cfg["mmproj_file"]) if cfg.get("mmproj_file") else None
-    m_ok = mpath if (mpath.is_file() and mpath.stat().st_size > 1_000_000) else None
-    mm_ok = mmpath if (mmpath and mmpath.is_file() and mmpath.stat().st_size > 1_000_000) else (None if not cfg.get("mmproj_file") else None)
+    m_ok = None
+    if mpath.is_file() and mpath.stat().st_size > 1_000_000:
+        try:
+            with mpath.open("rb") as fh:
+                head = fh.read(16).lstrip()
+            if not head.startswith((b"<", b"{")):
+                m_ok = mpath
+        except OSError:
+            pass
+    mm_ok = mmpath if (mmpath and mmpath.is_file() and mmpath.stat().st_size > 1_000_000) else None
     return m_ok, mm_ok
 
 
@@ -378,12 +386,8 @@ def _download_parallel_chunks(
         except Exception:
             done_set = set()
     elif part.is_file():
-        existing_size = part.stat().st_size
-        if 0 < existing_size < total_bytes:
-            # 保留单连接模式已写入的前序完整分片，避免浪费已下载流量
-            done_set = set(range(existing_size // chunk_size))
-        elif existing_size >= total_bytes:
-            done_set = set()
+        # 无精确分片清单时重置稀疏占位，防止零填充空洞混入权重文件
+        part.unlink(missing_ok=True)
 
     if not part.is_file():
         part.write_bytes(b"")
@@ -407,12 +411,18 @@ def _download_parallel_chunks(
         if not force and (now - state["t_last"] < 0.4):
             return
         total_now = min(total_bytes, state["done_bytes"] + sum(in_flight.values()))
-        speed_mb = max(0.0, (total_now - state["bytes_last"]) / max(0.05, now - state["t_last"]) / (1024 * 1024))
+        dt = max(0.05, now - state["t_last"])
+        bps = max(0.0, (total_now - state["bytes_last"]) / dt)
+        speed_mb = bps / (1024 * 1024)
         frac = total_now / total_bytes if total_bytes > 0 else 0.0
         pct = min(99, pct_start + int(pct_span * frac))
         mb_done = total_now / (1024 * 1024)
         mb_tot = total_bytes / (1024 * 1024)
-        progress_cb(pct, f"正在高速下载 {label}：{mb_done:.0f} / {mb_tot:.0f} MB（{speed_mb:.1f} MB/s）")
+        eta_str = ""
+        if bps > 1024 and total_bytes > total_now:
+            eta_s = int((total_bytes - total_now) / bps)
+            eta_str = f" · 约剩 {eta_s // 60}分{eta_s % 60:02d}秒" if eta_s >= 60 else f" · 约剩 {eta_s} 秒"
+        progress_cb(pct, f"正在高速下载 {label}：{mb_done:.0f} / {mb_tot:.0f} MB（{speed_mb:.1f} MB/s{eta_str}）")
         state["t_last"] = now
         state["bytes_last"] = total_now
 
@@ -455,10 +465,12 @@ def _download_parallel_chunks(
                         in_flight.pop(idx, None)
                         done_set.add(idx)
                         state["done_bytes"] += expected
-                        meta_path.write_text(
+                        tmp_meta = meta_path.with_suffix(".json.tmp")
+                        tmp_meta.write_text(
                             json.dumps({"total_bytes": total_bytes, "chunk_size": chunk_size, "done": sorted(done_set)}),
                             encoding="utf-8",
                         )
+                        os.replace(tmp_meta, meta_path)
                         _emit_progress(False)
                     return
                 except InterruptedError:
@@ -485,8 +497,8 @@ def _download_parallel_chunks(
 
         fh.flush()
         fh.seek(0, os.SEEK_END)
-        if fh.tell() != total_bytes:
-            fh.truncate(total_bytes)
+        if len(done_set) != num_chunks or fh.tell() != total_bytes:
+            raise RuntimeError(f"分片下载不完整（已完成 {len(done_set)}/{num_chunks}，实际大小 {fh.tell()}/{total_bytes}）")
     finally:
         fh.close()
 
@@ -543,8 +555,12 @@ def _download_with_resume(
                     with client.stream("GET", url, headers=headers) as resp:
                         status = resp.status_code
                         if status == 416 and existing > 1_000_000:
-                            os.replace(part, dest)
-                            return
+                            cr = resp.headers.get("Content-Range", "")
+                            m_tot = cr.rsplit("/", 1)[-1] if "/" in cr else ""
+                            if m_tot.isdigit() and int(m_tot) == existing:
+                                os.replace(part, dest)
+                                return
+                            raise RuntimeError(f"断点续传范围冲突 (HTTP 416, existing={existing}, Content-Range={cr})")
                         if status >= 400:
                             raise RuntimeError(f"HTTP {status}")
 
@@ -607,6 +623,15 @@ def download_builtin_ai(
         if progress_cb:
             progress_cb(pct, msg)
 
+    # 0. 检查磁盘剩余空间（预留模型总大小 + 512MB 缓冲）
+    need_mb = int(cfg.get("size_mb") or 1200) + (60 if _find_llama_server_exe() is None else 0) + 512
+    try:
+        free_mb = shutil.disk_usage(get_ai_runtime_root()).free // (1024 * 1024)
+        if free_mb < need_mb:
+            raise RuntimeError(f"磁盘剩余空间不足：当前可用约 {free_mb / 1024:.1f} GB，下载并配置该模型至少需要 {need_mb / 1024:.1f} GB")
+    except OSError:
+        pass
+
     # 1. 下载推理引擎 (若尚未就绪)
     if _find_llama_server_exe() is None:
         asset = LLAMA_CPP_ASSETS["vulkan" if hw["prefer_vulkan"] else "cpu"]
@@ -624,13 +649,18 @@ def download_builtin_ai(
         )
         _report(18, "正在解压本地 AI 引擎…")
         bin_dir = get_ai_bin_dir()
+        bin_root = bin_dir.resolve()
         with zipfile.ZipFile(zip_path, "r") as zf:
             for member in zf.infolist():
                 if member.is_dir():
                     continue
                 fname = Path(member.filename).name
+                if not fname or ".." in Path(member.filename).parts:
+                    continue
                 if fname.lower().endswith((".exe", ".dll")):
-                    target = bin_dir / fname
+                    target = (bin_root / fname).resolve()
+                    if target.parent != bin_root:
+                        continue
                     with zf.open(member) as src, open(target, "wb") as dst:
                         shutil.copyfileobj(src, dst)
         try:
@@ -684,12 +714,15 @@ class BuiltinAiManager:
     """内置 AI 进程生命周期与低内存闲置休眠管理器。"""
 
     def __init__(self):
-        self._lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
+        self._state_lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._port: int = 0
+        self._api_key: str = ""
         self._active_model_key: str = ""
         self._backend: str = ""
         self._last_used_at: float = 0.0
+        self._active_requests: int = 0
         self._sleep_timer: threading.Timer | None = None
 
     def _is_proc_alive(self) -> bool:
@@ -703,35 +736,71 @@ class BuiltinAiManager:
         self._sleep_timer.start()
 
     def _check_idle_sleep(self) -> None:
-        with self._lock:
+        should_stop = False
+        with self._state_lock:
             if not self._is_proc_alive():
+                return
+            if self._active_requests > 0:
+                self._schedule_idle_check()
                 return
             elapsed = time.monotonic() - self._last_used_at
             if elapsed >= IDLE_TIMEOUT_SEC:
-                self.stop()
+                should_stop = True
             else:
                 remain = max(5.0, IDLE_TIMEOUT_SEC - elapsed + 0.5)
                 self._sleep_timer = threading.Timer(remain, self._check_idle_sleep)
                 self._sleep_timer.daemon = True
                 self._sleep_timer.start()
+        if should_stop:
+            self.stop()
 
     def touch(self) -> None:
-        with self._lock:
+        with self._state_lock:
             self._last_used_at = time.monotonic()
             if self._is_proc_alive():
                 self._schedule_idle_check()
 
+    @contextmanager
+    def acquire(self) -> Iterator[None]:
+        """标记在途推理请求，防止 5 分钟闲置休眠在推理途中强杀服务进程。"""
+        with self._state_lock:
+            self._active_requests += 1
+            self._last_used_at = time.monotonic()
+        try:
+            yield
+        finally:
+            with self._state_lock:
+                self._active_requests = max(0, self._active_requests - 1)
+                self._last_used_at = time.monotonic()
+                if self._is_proc_alive():
+                    self._schedule_idle_check()
+
     def stop(self) -> None:
-        with self._lock:
-            if self._sleep_timer is not None:
-                self._sleep_timer.cancel()
-                self._sleep_timer = None
-            proc = self._proc
-            self._proc = None
-            self._port = 0
-            self._active_model_key = ""
-            self._backend = ""
+        with self._lifecycle_lock:
+            with self._state_lock:
+                if self._sleep_timer is not None:
+                    self._sleep_timer.cancel()
+                    self._sleep_timer = None
+                proc = self._proc
+                self._proc = None
+                self._port = 0
+                self._api_key = ""
+                self._active_model_key = ""
+                self._backend = ""
             terminate_process_tree(proc, timeout=3.0)
+
+    def delete_model(self, model_key: str) -> dict:
+        key = (model_key or "").strip()
+        if key not in BUILTIN_MODELS:
+            raise ValueError(f"不支持清理的模型标识：{key}")
+        with self._state_lock:
+            is_active = self._is_proc_alive() and self._active_model_key == key
+        if is_active:
+            self.stop()
+        sub = get_ai_models_dir() / key
+        if sub.exists():
+            shutil.rmtree(sub, ignore_errors=True)
+        return self.status()
 
     def default_ready_model_key(self) -> str:
         hw = probe_hardware_tier()
@@ -752,19 +821,22 @@ class BuiltinAiManager:
         *,
         progress_cb: Optional[Callable[[int, str], None]] = None,
     ) -> dict:
-        with self._lock:
+        with self._lifecycle_lock:
             target_key = model_key or self.default_ready_model_key()
-            if self._is_proc_alive() and self._active_model_key == target_key:
-                self.touch()
-                return {
-                    "base_url": f"http://127.0.0.1:{self._port}/v1",
-                    "model": target_key,
-                    "backend": self._backend,
-                }
+            with self._state_lock:
+                if self._is_proc_alive() and self._active_model_key == target_key:
+                    self._last_used_at = time.monotonic()
+                    self._schedule_idle_check()
+                    return {
+                        "base_url": f"http://127.0.0.1:{self._port}/v1",
+                        "model": target_key,
+                        "backend": self._backend,
+                        "api_key": self._api_key or "local",
+                    }
 
             exe = _find_llama_server_exe()
             if exe is None or not is_model_ready(target_key):
-                raise RuntimeError(f"内置模型「{target_key}」尚未就绪，请先点击『✨ 一键开启内置 AI』完成自动配置")
+                raise RuntimeError(f"内置模型「{target_key}」尚未就绪，请先点击『📥 一键配置模型』完成自动准备")
 
             m_path, mm_path = _resolve_model_paths(target_key)
             if m_path is None:
@@ -783,6 +855,7 @@ class BuiltinAiManager:
                     mode_lbl = "GPU 加速" if ngl != "0" else "CPU 安全模式"
                     progress_cb(6, f"正在按需唤醒内置 AI（{mode_lbl}）…")
                 port = _free_local_port()
+                launch_token = secrets.token_urlsafe(24)
                 cmd = [
                     str(exe),
                     "-m",
@@ -791,6 +864,8 @@ class BuiltinAiManager:
                     "127.0.0.1",
                     "--port",
                     str(port),
+                    "--api-key",
+                    launch_token,
                     "-c",
                     "4096",
                     "-t",
@@ -844,15 +919,20 @@ class BuiltinAiManager:
                     sess.close()
 
                 if ready:
-                    self._proc = proc
-                    self._port = port
-                    self._active_model_key = target_key
-                    self._backend = "Vulkan GPU" if ngl != "0" else "CPU AVX2"
-                    self.touch()
+                    backend_name = "Vulkan GPU" if ngl != "0" else "CPU AVX2"
+                    with self._state_lock:
+                        self._proc = proc
+                        self._port = port
+                        self._api_key = launch_token
+                        self._active_model_key = target_key
+                        self._backend = backend_name
+                        self._last_used_at = time.monotonic()
+                        self._schedule_idle_check()
                     return {
                         "base_url": f"http://127.0.0.1:{port}/v1",
                         "model": target_key,
-                        "backend": self._backend,
+                        "backend": backend_name,
+                        "api_key": launch_token,
                     }
 
                 if proc.poll() is None:
@@ -874,54 +954,65 @@ class BuiltinAiManager:
             preset="builtin_local",
             provider="openai",
             base_url=info["base_url"],
-            api_key="local",
+            api_key=info.get("api_key") or "local",
             model=info["model"],
             batch_size=12,
             custom_prompt=custom_prompt,
         )
 
     def status(self) -> dict:
-        with self._lock:
-            hw = probe_hardware_tier()
-            rec = hw["recommended_model"]
+        with self._state_lock:
             running = self._is_proc_alive()
-            idle_left = 0
-            if running:
-                idle_left = max(0, int(IDLE_TIMEOUT_SEC - (time.monotonic() - self._last_used_at)))
+            active_key = self._active_model_key
+            backend = self._backend
+            port = self._port
+            idle_left = max(0, int(IDLE_TIMEOUT_SEC - (time.monotonic() - self._last_used_at))) if running else 0
 
-            models_list = []
-            ready_models = []
-            for key, cfg in BUILTIN_MODELS.items():
-                ready = is_model_ready(key)
-                if ready:
-                    ready_models.append(key)
-                models_list.append(
-                    {
-                        **cfg,
-                        "ready": ready,
-                        "recommended": key == rec,
-                    }
-                )
-            for c in list_custom_models():
-                ready_models.append(c["key"])
-                models_list.append(c)
+        hw = probe_hardware_tier()
+        rec = hw["recommended_model"]
+        models_list = []
+        ready_models = []
+        mdir = get_ai_models_dir()
+        for key, cfg in BUILTIN_MODELS.items():
+            ready = is_model_ready(key)
+            if ready:
+                ready_models.append(key)
+            part_file = mdir / key / (cfg["model_file"] + ".part")
+            partial_mb = round(part_file.stat().st_size / (1024 * 1024), 1) if part_file.is_file() else 0.0
+            models_list.append(
+                {
+                    **cfg,
+                    "ready": ready,
+                    "partialMb": partial_mb,
+                    "recommended": key == rec,
+                }
+            )
+        for c in list_custom_models():
+            ready_models.append(c["key"])
+            models_list.append(c)
 
-            active_cfg = BUILTIN_MODELS.get(self._active_model_key, {})
-            active_label = active_cfg.get("label") or self._active_model_key
-            return {
-                "runtimeReady": _find_llama_server_exe() is not None,
-                "running": running,
-                "activeModelKey": self._active_model_key,
-                "activeModelLabel": active_label,
-                "isVision": bool(active_cfg.get("vision", False)),
-                "backend": self._backend,
-                "port": self._port,
-                "idleSecondsLeft": idle_left,
-                "hardware": hw,
-                "models": models_list,
-                "readyModels": ready_models,
-                "defaultModelKey": self.default_ready_model_key(),
-            }
+        try:
+            free_gb = round(shutil.disk_usage(get_ai_runtime_root()).free / (1024**3), 1)
+        except OSError:
+            free_gb = -1.0
+
+        active_cfg = BUILTIN_MODELS.get(active_key, {})
+        active_label = active_cfg.get("label") or active_key
+        return {
+            "runtimeReady": _find_llama_server_exe() is not None,
+            "running": running,
+            "activeModelKey": active_key,
+            "activeModelLabel": active_label,
+            "isVision": bool(active_cfg.get("vision", False)),
+            "backend": backend,
+            "port": port,
+            "idleSecondsLeft": idle_left,
+            "freeDiskGb": free_gb,
+            "hardware": hw,
+            "models": models_list,
+            "readyModels": ready_models,
+            "defaultModelKey": self.default_ready_model_key(),
+        }
 
 
 builtin_ai = BuiltinAiManager()

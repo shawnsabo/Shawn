@@ -126,11 +126,14 @@ def _run_self_check(out_file: str = "") -> int:
     assert recognize_captcha(buf.getvalue()), "OCR 模型推理返回空"
 
     sanitized = sanitize_rich_html("<table><tabody><tr><td>OK</td></tr></tabody></table>")
-    assert "<tbody>" in sanitized
-    assert certifi.where() and pypdf.__version__ and PROVIDER_PRESETS and BUILTIN_MODELS
-    if sys.platform == "win32":
-        assert _ensure_win32_job() is not None, "Win32 Job Object 守护句柄初始化失败"
-    assert AES and Image and onnxruntime and socksio
+    if "<tbody>" not in sanitized:
+        raise RuntimeError("富文本消毒自检失败")
+    if not (certifi.where() and pypdf.__version__ and PROVIDER_PRESETS and BUILTIN_MODELS):
+        raise RuntimeError("运行依赖组件自检失败")
+    if sys.platform == "win32" and _ensure_win32_job() is None:
+        raise RuntimeError("Win32 Job Object 守护句柄初始化失败")
+    if not (AES and Image and onnxruntime and socksio):
+        raise RuntimeError("加密或视觉库缺失")
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     summary = (
         f"SELF_CHECK_OK ocr={ocr_ok} ort={onnxruntime.__version__} "
@@ -143,6 +146,14 @@ def _run_self_check(out_file: str = "") -> int:
             pass
     if sys.stdout is not None:
         print(summary)
+    elif not out_file and sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            0,
+            f"运行环境与核心组件自检通过！\n\n• 验证码离线识图：{'已就绪' if ocr_ok else '未就绪'}\n• ONNX 引擎：{onnxruntime.__version__}\n• 默认导出目录：{export_dir}",
+            "知卷 · AI 备考工坊 · 运行环境自检",
+            0x40,
+        )
     return 0
 
 

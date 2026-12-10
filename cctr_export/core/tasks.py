@@ -217,7 +217,7 @@ class TaskEngine:
                 add_log(task_id, LogLevel.INFO, f"✓ 通用 Excel 题库（考试宝/磨题帮）完成: {xlsx_path}")
             elif task.export_type == ExportType.ANKI:
                 tsv_path = export_root / f"{file_stem}_Anki记忆卡.tsv"
-                export_questions_to_anki_tsv(all_questions, tsv_path, title=scope_label)
+                export_questions_to_anki_tsv(all_questions, tsv_path, title=scope_label, variant=variant)
                 progress(len(all_questions), len(all_questions))
                 update_task_output_path(task_id, str(tsv_path))
                 add_log(task_id, LogLevel.INFO, f"✓ Anki 记忆卡导入表完成: {tsv_path}")

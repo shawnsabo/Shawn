@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import ctypes
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import threading
 import uuid
+import weakref
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QSize, QThread, QTimer, QUrl, Qt, Signal, Slot
@@ -1499,12 +1501,12 @@ class _AiNoteAnalyzeWorker(QThread):
 
     def run(self):
         try:
-            prof = (
-                builtin_ai.get_model_profile(self._model_key, custom_prompt=self._profile.custom_prompt)
-                if self._use_builtin
-                else self._profile
-            )
-            updated = analyze_note_item(self._note, MultimodalModelClient(prof))
+            if self._use_builtin:
+                with builtin_ai.acquire():
+                    prof = builtin_ai.get_model_profile(self._model_key, custom_prompt=self._profile.custom_prompt)
+                    updated = analyze_note_item(self._note, MultimodalModelClient(prof))
+            else:
+                updated = analyze_note_item(self._note, MultimodalModelClient(self._profile))
             self.done.emit(updated.id, updated, "")
         except Exception as e:
             self.done.emit(self._note.id, None, str(e))
@@ -1560,15 +1562,26 @@ class _AiExplainWorker(QThread):
 
     def run(self):
         try:
-            prof = builtin_ai.get_model_profile(self._model_key) if self._use_builtin else self._profile
-            res = explain_question_with_ai(
-                self._question,
-                self._topic,
-                self._notes,
-                prof,
-                follow_up=self._follow_up,
-                history=self._history,
-            )
+            if self._use_builtin:
+                with builtin_ai.acquire():
+                    prof = builtin_ai.get_model_profile(self._model_key)
+                    res = explain_question_with_ai(
+                        self._question,
+                        self._topic,
+                        self._notes,
+                        prof,
+                        follow_up=self._follow_up,
+                        history=self._history,
+                    )
+            else:
+                res = explain_question_with_ai(
+                    self._question,
+                    self._topic,
+                    self._notes,
+                    self._profile,
+                    follow_up=self._follow_up,
+                    history=self._history,
+                )
             self.done.emit(json.dumps({"qid": self._question.id, **res}, ensure_ascii=False))
         except Exception as e:
             self.done.emit(json.dumps({"ok": False, "qid": self._question.id, "error": str(e)}, ensure_ascii=False))
@@ -1597,8 +1610,12 @@ class _AiVariantGenWorker(QThread):
 
     def run(self):
         try:
-            prof = builtin_ai.get_model_profile(self._model_key) if self._use_builtin else self._profile
-            qs = generate_practice_variants_with_ai(self._topic, self._samples, prof, count=self._count)
+            if self._use_builtin:
+                with builtin_ai.acquire():
+                    prof = builtin_ai.get_model_profile(self._model_key)
+                    qs = generate_practice_variants_with_ai(self._topic, self._samples, prof, count=self._count)
+            else:
+                qs = generate_practice_variants_with_ai(self._topic, self._samples, self._profile, count=self._count)
             self.done.emit(self._topic.id, qs, "")
         except Exception as e:
             self.done.emit(self._topic.id, [], str(e))
@@ -1638,36 +1655,37 @@ class _AiFusionWorker(QThread):
                 eff_key = self._model_key or builtin_ai.default_ready_model_key()
                 notes_work = list(self._notes)
                 # 若含未识图的黑板照片且当前所选为纯文本模型，但本机已装好 VL 图文模型，则先自动用 VL 识图
-                if (
-                    any(n.source_type == "image" and n.image_data_uri and not n.ocr_summary for n in notes_work)
-                    and not BUILTIN_MODELS.get(eff_key, {}).get("vision")
-                ):
-                    vl_key = next((k for k in ("qwen25_vl_3b", "qwen25_vl_7b") if is_model_ready(k)), "")
-                    if vl_key:
-                        self.progress.emit(12, "正在调用本机视觉模型预识别黑板/手写照片…")
-                        vl_prof = builtin_ai.get_model_profile(vl_key, custom_prompt=self._profile.custom_prompt)
-                        vl_client = MultimodalModelClient(vl_prof)
-                        for i_n, n_item in enumerate(notes_work):
-                            if n_item.source_type == "image" and n_item.image_data_uri and not n_item.ocr_summary:
-                                try:
-                                    notes_work[i_n] = analyze_note_item(n_item, vl_client)
-                                except Exception:
-                                    pass
+                with builtin_ai.acquire():
+                    if (
+                        any(n.source_type == "image" and n.image_data_uri and not n.ocr_summary for n in notes_work)
+                        and not BUILTIN_MODELS.get(eff_key, {}).get("vision")
+                    ):
+                        vl_key = next((k for k in ("qwen25_vl_3b", "qwen25_vl_7b") if is_model_ready(k)), "")
+                        if vl_key:
+                            self.progress.emit(12, "正在调用本机视觉模型预识别黑板/手写照片…")
+                            vl_prof = builtin_ai.get_model_profile(vl_key, custom_prompt=self._profile.custom_prompt)
+                            vl_client = MultimodalModelClient(vl_prof)
+                            for i_n, n_item in enumerate(notes_work):
+                                if n_item.source_type == "image" and n_item.image_data_uri and not n_item.ocr_summary:
+                                    try:
+                                        notes_work[i_n] = analyze_note_item(n_item, vl_client)
+                                    except Exception:
+                                        pass
 
-                prof = builtin_ai.get_model_profile(
-                    eff_key,
-                    progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
-                    custom_prompt=self._profile.custom_prompt,
-                )
-                ws = ai_classify_and_fuse(
-                    self._questions,
-                    notes_work,
-                    prof,
-                    title=self._title,
-                    scenario=self._scenario,
-                    smart_fast=True,
-                    progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
-                )
+                    prof = builtin_ai.get_model_profile(
+                        eff_key,
+                        progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
+                        custom_prompt=self._profile.custom_prompt,
+                    )
+                    ws = ai_classify_and_fuse(
+                        self._questions,
+                        notes_work,
+                        prof,
+                        title=self._title,
+                        scenario=self._scenario,
+                        smart_fast=True,
+                        progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
+                    )
             else:
                 ws = ai_classify_and_fuse(
                     self._questions,
@@ -1763,7 +1781,18 @@ class DesktopBridge(QObject):
 
     def _keep_worker(self, w: QThread):
         self._workers.append(w)
-        w.finished.connect(lambda: self._workers.remove(w) if w in self._workers else None)
+        w_ref = weakref.ref(w)
+
+        def _cleanup():
+            obj = w_ref()
+            if obj is not None:
+                try:
+                    self._workers.remove(obj)
+                except ValueError:
+                    pass
+                obj.deleteLater()
+
+        w.finished.connect(_cleanup)
         w.start()
 
     def _ensure_client(self) -> CCTRClient:
@@ -1832,6 +1861,9 @@ class DesktopBridge(QObject):
     @Slot(result=str)
     def getInitialState(self) -> str:
         settings = load_settings()
+        tasks_logs = self._tasks_and_logs_payload()
+        bi_st = builtin_ai.status()
+        self._last_builtin_running = bool(bi_st.get("running", False))
         payload = {
             "version": "5.5.0",
             "ocrAvailable": is_ocr_available(),
@@ -1845,11 +1877,11 @@ class DesktopBridge(QObject):
             "aiWebPresets": [{"key": k, "label": v[0], "url": v[1]} for k, v in WEB_ASSISTANT_PRESETS.items()],
             "aiScenarioPresets": [{"key": k, **v} for k, v in PROMPT_SCENARIO_PRESETS.items()],
             "aiCliAgents": probe_local_cli_agents(),
-            "builtinAi": builtin_ai.status(),
+            "builtinAi": bi_st,
             "aiWorkspace": self._ai_ws_payload(),
-            **self._tasks_and_logs_payload(),
+            **tasks_logs,
         }
-        self._last_state_json = json.dumps(self._tasks_and_logs_payload(), ensure_ascii=False)
+        self._last_state_json = json.dumps(tasks_logs, ensure_ascii=False)
         return json.dumps(payload, ensure_ascii=False)
 
     def poll_state(self, force: bool = False):
@@ -1858,6 +1890,15 @@ class DesktopBridge(QObject):
         if force or raw != self._last_state_json:
             self._last_state_json = raw
             self.stateChanged.emit(raw)
+        # 实时同步内置 AI 5 分钟闲置休眠状态，避免前端一直假显示「运行中」
+        try:
+            bi_st = builtin_ai.status()
+            cur_running = bool(bi_st.get("running", False))
+            if cur_running != getattr(self, "_last_builtin_running", False):
+                self._last_builtin_running = cur_running
+                self.builtinAiStatusChanged.emit(json.dumps({"ok": True, "status": bi_st}, ensure_ascii=False))
+        except Exception:
+            pass
 
     @Slot()
     def fetchCaptcha(self):
@@ -2416,6 +2457,15 @@ class DesktopBridge(QObject):
             self._builtin_dl_cancel.set()
         return json.dumps({"ok": True}, ensure_ascii=False)
 
+    @Slot(str, result=str)
+    def deleteBuiltinAiModel(self, model_key: str) -> str:
+        try:
+            st = {"ok": True, "status": builtin_ai.delete_model(model_key)}
+            self.builtinAiStatusChanged.emit(json.dumps(st, ensure_ascii=False))
+            return json.dumps(st, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+
     @Slot(result=str)
     def stopBuiltinAi(self) -> str:
         builtin_ai.stop()
@@ -2615,7 +2665,7 @@ class DesktopBridge(QObject):
         except Exception as e:
             self.aiExportDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return
-        w = _AiExportWorker(self._ai_ws, body)
+        w = _AiExportWorker(copy.deepcopy(self._ai_ws), body)
         w.done.connect(self.aiExportDone.emit)
         self._keep_worker(w)
 
@@ -2662,14 +2712,6 @@ class DesktopBridge(QObject):
 
         w.done.connect(on_done)
         self._keep_worker(w)
-
-    @Slot(str, str)
-    def importDroppedPathsJson(self, paths_json: str, zone: str = "auto"):
-        try:
-            paths = [str(p) for p in json.loads(paths_json) if str(p).strip()]
-        except Exception:
-            paths = []
-        self.handleDroppedPaths(paths, zone)
 
     @Slot(str, str, result=str)
     def pasteAiClipboardImage(self, title: str, data_uri: str) -> str:
@@ -2804,20 +2846,43 @@ class DesktopBridge(QObject):
     def applyExternalAiReply(self, raw_text: str) -> str:
         return self._apply_external_reply_core(raw_text)
 
+    @staticmethod
+    def _is_safe_open_target(raw_path: str) -> Path | None:
+        if not raw_path:
+            return None
+        try:
+            resolved = Path(raw_path).resolve()
+        except OSError:
+            return None
+        if not resolved.exists():
+            return None
+        allowed_roots = [
+            get_export_dir().resolve(),
+            get_handoff_dir().resolve(),
+            (Path.home() / ".cctr_export").resolve(),
+        ]
+        if not any(resolved == root or root in resolved.parents for root in allowed_roots):
+            return None
+        if resolved.is_file():
+            allowed_exts = {".pdf", ".docx", ".xlsx", ".html", ".htm", ".md", ".tsv", ".csv", ".txt", ".json", ".zip", ".png", ".jpg", ".jpeg"}
+            if resolved.suffix.lower() not in allowed_exts:
+                return None
+        return resolved
+
     @Slot(str)
     def openLocalPath(self, path: str):
-        p = Path(path)
-        if p.exists():
-            self._open_local(p)
+        safe = self._is_safe_open_target(path)
+        if safe is not None:
+            self._open_local(safe)
 
     @Slot(str)
     def revealLocalPath(self, path: str):
-        p = Path(path)
-        if p.exists():
+        safe = self._is_safe_open_target(path)
+        if safe is not None:
             if os.name == "nt":
-                subprocess.Popen(["explorer", "/select,", str(p)])
+                subprocess.Popen(["explorer", "/select,", str(safe)])
             else:
-                self._open_local(p.parent)
+                self._open_local(safe.parent)
         else:
             self.openExportDir()
 
@@ -2912,7 +2977,7 @@ class MainWindow(QMainWindow):
         settings = self._view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
 
         self._channel = QWebChannel(self._view.page())
         self._channel.registerObject("cctrBridge", self._bridge)

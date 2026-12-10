@@ -645,11 +645,11 @@ def _clean_captured_html(raw: str) -> str:
         return sanitize_rich_html(text)
     except ValueError as exc:
         msg = str(exc)
-        if "图片来源不在允许域" in msg:
+        if "图片来源不在允许域" in msg or "暂不支持富文本标签" in msg:
             raise
-        # 对第三方的非关键容器标签（如 label / figure / fieldset）退化为保留图文的安全 HTML/文本
-        plain = html_lib.unescape(re.sub(r"<(?!img\b)[^>]+>", "", text, flags=re.I)).strip()
-        return plain or html_lib.escape(re.sub(r"<[^>]+>", "", text)).strip()
+        # 若仅因纯容器导致无可见内容，剥离所有标签并 HTML 转义返回，绝不放行未消毒 <img>
+        stripped = re.sub(r"<[^>]+>", "", text).strip()
+        return html_lib.escape(stripped) if stripped else ""
 
 
 def _strip_leading_opt_prefix(opt_html: str) -> str:
@@ -666,6 +666,7 @@ def build_questions_from_capture(payload: dict[str, Any]) -> tuple[str, list[Que
     source_label = str(payload.get("sourceLabel") or payload.get("platform") or "网页捕获").strip()
 
     questions: list[Question] = []
+    seen_ids: set[str] = set()
     for idx, it in enumerate(payload.get("items") or [], 1):
         stem_dec = apply_glyph_map_to_html(str(it.get("stemHtml") or ""), mapping)
         stem_clean = _clean_captured_html(stem_dec)
@@ -696,17 +697,31 @@ def build_questions_from_capture(payload: dict[str, Any]) -> tuple[str, list[Que
         ana_dec = apply_glyph_map_to_html(str(it.get("analysisHtml") or ""), mapping)
         ana_clean = _clean_captured_html(ana_dec)
 
-        qtype = raw_qtype or ("多选题" if len(re.findall(r"[A-H]", ans_clean)) > 1 and opts else ("单选题" if opts else "简答题"))
+        ans_plain = re.sub(r"<[^>]+>", "", ans_clean).strip().upper()
+        standalone_letters = (
+            [c for c in ans_plain if "A" <= c <= "H"]
+            if re.fullmatch(r"[A-H\s,、;；/|]+", ans_plain)
+            else re.findall(r"(?<![A-Za-z0-9])([A-H])(?![A-Za-z0-9])", ans_plain)
+        )
+        qtype = raw_qtype or ("多选题" if len(standalone_letters) > 1 and opts else ("单选题" if opts else "简答题"))
         choice = is_choice_question(qtype) or bool(opts)
         if choice and opts and not any(o.is_true for o in opts):
-            letters = set(re.findall(r"[A-H]", re.sub(r"<[^>]+>", "", ans_clean).upper()))
+            letters = set(standalone_letters)
             if letters:
                 opts = [Option(is_true=(chr(ord("A") + i) in letters), html=o.html) for i, o in enumerate(opts)]
+
+        raw_qid = str(it.get("id") or "").strip() or f"web:{idx}"
+        qid = raw_qid
+        seq = 2
+        while qid in seen_ids:
+            qid = f"{raw_qid}_{seq}"
+            seq += 1
+        seen_ids.add(qid)
 
         chap = apply_glyph_map_to_html(str(it.get("chapterName") or title), mapping).strip() or title
         questions.append(
             Question(
-                id=str(it.get("id") or f"web:{idx}"),
+                id=qid,
                 question_type=qtype,
                 subject_html=stem_clean,
                 answer=ans_clean,
