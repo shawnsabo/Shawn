@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -246,5 +250,151 @@ def test_parse_question_missing_answer_and_alternate_fields_do_not_abort():
     assert "（平台未提供参考答案）" in html_with_ans
     html_blank = build_export_document_html([q_empty], variant="withoutAnswers")
     assert "请说明采样定理的物理意义" in html_blank
+
+
+def test_installer_and_uninstaller_static_safety_guards():
+    root = Path(__file__).resolve().parents[1]
+    setup_cs = (root / "desktop" / "installer" / "SetupApp.cs").read_text(encoding="utf-8")
+    uninstall_cs = (root / "desktop" / "installer" / "UninstallApp.cs").read_text(encoding="utf-8")
+
+    # SetupApp must isolate unsafe/dirty roots into ZhiJuanStudio and emit install_manifest.txt
+    assert "IsProtectedOrUnsafeRoot" in setup_cs
+    assert "ResolveSafeInstallDir" in setup_cs
+    assert "ZhiJuanStudio" in setup_cs
+    assert "install_manifest.txt" in setup_cs
+
+    # UninstallApp must NEVER run recursive shell deletion (rmdir /s or rmdir /q)
+    assert not re.search(r"\brmdir\s+/s", uninstall_cs, flags=re.IGNORECASE)
+    assert "install_manifest.txt" in uninstall_cs
+    assert "IsProtectedOrUnsafeRoot" in uninstall_cs
+    assert "base_library.zip" in uninstall_cs
+
+
+def _snapshot_uninstall_reg():
+    if sys.platform != "win32":
+        return None
+    import winreg
+
+    subkey = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ) as k:
+            vals = {}
+            idx = 0
+            while True:
+                try:
+                    name, val, vtype = winreg.EnumValue(k, idx)
+                    vals[name] = (val, vtype)
+                    idx += 1
+                except OSError:
+                    break
+            return vals
+    except FileNotFoundError:
+        return None
+
+
+def _restore_uninstall_reg(snapshot):
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    subkey = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport"
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
+    except OSError:
+        pass
+    if snapshot:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as k:
+            for name, (val, vtype) in snapshot.items():
+                winreg.SetValueEx(k, name, 0, vtype, val)
+
+
+def test_setup_isolates_dirty_dir_and_uninstall_preserves_user_files(tmp_path: Path):
+    if sys.platform != "win32":
+        pytest.skip("Windows installer test")
+    root = Path(__file__).resolve().parents[1]
+    setup_exe = root / "成品" / "CCTRCloudExportSetup.exe"
+    if not setup_exe.exists():
+        pytest.skip("Setup executable not built")
+
+    reg_backup = _snapshot_uninstall_reg()
+    try:
+        dirty_root = tmp_path / "SimulatedDesktop"
+        dirty_root.mkdir()
+        precious_doc = dirty_root / "重要论文.docx"
+        precious_doc.write_text("keep-thesis", encoding="utf-8")
+        precious_sub = dirty_root / "个人文件夹" / "笔记.txt"
+        precious_sub.parent.mkdir()
+        precious_sub.write_text("keep-notes", encoding="utf-8")
+
+        res = subprocess.run(
+            [str(setup_exe), "--quiet", "--no-launch", f"--dir={dirty_root}"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert res.returncode == 0, res.stderr
+
+        # Dirty directory must NOT receive raw app files; installer must isolate into ZhiJuanStudio
+        assert not (dirty_root / "Uninstall.exe").exists()
+        assert not (dirty_root / "CCTRCloudExportDesktop.exe").exists()
+        isolated_dir = dirty_root / "ZhiJuanStudio"
+        assert (isolated_dir / "CCTRCloudExportDesktop.exe").is_file()
+        assert (isolated_dir / "Uninstall.exe").is_file()
+        assert (isolated_dir / "install_manifest.txt").is_file()
+        assert (isolated_dir / "_internal" / "base_library.zip").is_file()
+
+        # Copy Uninstall.exe to a manifest-less directory to verify legacy fallback safety too
+        legacy_dir = tmp_path / "LegacyDir"
+        legacy_dir.mkdir()
+        shutil.copy2(isolated_dir / "Uninstall.exe", legacy_dir / "Uninstall.exe")
+        (legacy_dir / "CCTRCloudExportDesktop.exe").write_bytes(b"stub")
+        (legacy_dir / "_internal").mkdir()
+        (legacy_dir / "_internal" / "unrelated_user_asset.txt").write_text("do-not-delete", encoding="utf-8")
+        legacy_user_file = legacy_dir / "桌面工作表.xlsx"
+        legacy_user_file.write_text("keep-excel", encoding="utf-8")
+
+        # Also drop a user file inside the isolated app folder before uninstalling
+        user_inside_app = isolated_dir / "用户导出试卷.pdf"
+        user_inside_app.write_bytes(b"%PDF-keep")
+
+        un1 = subprocess.run(
+            [str(isolated_dir / "Uninstall.exe"), "--quiet"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert un1.returncode == 0
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and (isolated_dir / "Uninstall.exe").exists():
+            time.sleep(0.25)
+
+        assert not (isolated_dir / "Uninstall.exe").exists()
+        assert not (isolated_dir / "CCTRCloudExportDesktop.exe").exists()
+        assert not (isolated_dir / "install_manifest.txt").exists()
+        assert not (isolated_dir / "_internal").exists()
+        assert user_inside_app.read_bytes() == b"%PDF-keep"
+        assert precious_doc.read_text(encoding="utf-8") == "keep-thesis"
+        assert precious_sub.read_text(encoding="utf-8") == "keep-notes"
+
+        un2 = subprocess.run(
+            [str(legacy_dir / "Uninstall.exe"), "--quiet"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert un2.returncode == 0
+
+        deadline2 = time.monotonic() + 10.0
+        while time.monotonic() < deadline2 and (legacy_dir / "Uninstall.exe").exists():
+            time.sleep(0.25)
+
+        assert not (legacy_dir / "Uninstall.exe").exists()
+        assert not (legacy_dir / "CCTRCloudExportDesktop.exe").exists()
+        assert legacy_user_file.read_text(encoding="utf-8") == "keep-excel"
+        assert (legacy_dir / "_internal" / "unrelated_user_asset.txt").read_text(encoding="utf-8") == "do-not-delete"
+    finally:
+        _restore_uninstall_reg(reg_backup)
+
 
 

@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -12,6 +14,7 @@ namespace CCTRCloudSetup
     {
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
         private const string AppDisplayName = "知卷 · AI 备考工坊";
+        private const string InstallManifestName = "install_manifest.txt";
 
         [STAThread]
         private static int Main(string[] args)
@@ -80,6 +83,136 @@ namespace CCTRCloudSetup
             }
         }
 
+        internal static bool IsProtectedOrUnsafeRoot(string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                return true;
+            }
+            string norm;
+            try
+            {
+                norm = Path.GetFullPath(dir.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                return true;
+            }
+            if (string.IsNullOrEmpty(norm))
+            {
+                return true;
+            }
+            string root = Path.GetPathRoot(norm) ?? "";
+            if (!string.IsNullOrEmpty(root) &&
+                string.Equals(norm, root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var protectedFolders = new[]
+            {
+                Environment.SpecialFolder.Desktop,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.CommonDesktopDirectory,
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.Personal,
+                Environment.SpecialFolder.CommonDocuments,
+                Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolder.CommonApplicationData,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.SystemX86,
+                Environment.SpecialFolder.StartMenu,
+                Environment.SpecialFolder.Programs,
+                Environment.SpecialFolder.CommonPrograms,
+                Environment.SpecialFolder.Favorites,
+                Environment.SpecialFolder.MyPictures,
+                Environment.SpecialFolder.MyMusic,
+                Environment.SpecialFolder.MyVideos,
+            };
+
+            foreach (var sp in new[]
+            {
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.Windows,
+            })
+            {
+                try
+                {
+                    string p = Environment.GetFolderPath(sp);
+                    if (!string.IsNullOrWhiteSpace(p))
+                    {
+                        string guarded = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                        if (guarded.StartsWith(norm + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            foreach (var sf in protectedFolders)
+            {
+                try
+                {
+                    string p = Environment.GetFolderPath(sf);
+                    if (string.IsNullOrWhiteSpace(p))
+                    {
+                        continue;
+                    }
+                    string np = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(norm, np, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            try
+            {
+                string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrWhiteSpace(userProf))
+                {
+                    string downloads = Path.GetFullPath(Path.Combine(userProf, "Downloads")).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(norm, downloads, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                string tempDir = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(norm, tempDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        private static bool IsDirectoryEmpty(string dir)
+        {
+            try
+            {
+                using (var en = Directory.EnumerateFileSystemEntries(dir).GetEnumerator())
+                {
+                    return !en.MoveNext();
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         internal static void PerformUninstall(string installDir, bool purgeUserData, Action<string> log)
         {
             log("正在关闭运行中的桌面端进程...");
@@ -107,9 +240,92 @@ namespace CCTRCloudSetup
                 log("清理注册表提示: " + ex.Message);
             }
 
-            string desktopExe = Path.Combine(installDir, "CCTRCloudExportDesktop.exe");
-            TryDeleteFile(desktopExe, log);
-            TryDeleteDir(Path.Combine(installDir, "_internal"), log);
+            string normInstallDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullInstallRoot = normInstallDir + Path.DirectorySeparatorChar;
+            string manifestPath = Path.Combine(normInstallDir, InstallManifestName);
+
+            if (File.Exists(manifestPath))
+            {
+                log("正在按安装清单精确清理程序文件（绝不触碰用户个人文件）...");
+                var candidateDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string[] lines = File.ReadAllLines(manifestPath, Encoding.UTF8);
+                int removedCount = 0;
+                foreach (string rawLine in lines)
+                {
+                    string rel = (rawLine ?? "").Trim()
+                        .Replace('/', Path.DirectorySeparatorChar)
+                        .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.IsNullOrEmpty(rel))
+                    {
+                        continue;
+                    }
+                    if (string.Equals(rel, "Uninstall.exe", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(rel, InstallManifestName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string targetPath;
+                    try
+                    {
+                        targetPath = Path.GetFullPath(Path.Combine(normInstallDir, rel));
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                    if (!targetPath.StartsWith(fullInstallRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (File.Exists(targetPath))
+                    {
+                        TryDeleteFile(targetPath, _ => { });
+                        removedCount++;
+                    }
+
+                    string parent = Path.GetDirectoryName(targetPath);
+                    while (!string.IsNullOrEmpty(parent) &&
+                           parent.StartsWith(fullInstallRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        candidateDirs.Add(parent);
+                        parent = Path.GetDirectoryName(parent);
+                    }
+                }
+                log("已精确移除 " + removedCount + " 个程序清单文件");
+
+                var sortedDirs = new List<string>(candidateDirs);
+                sortedDirs.Sort((a, b) => b.Length.CompareTo(a.Length));
+                foreach (string subDir in sortedDirs)
+                {
+                    if (Directory.Exists(subDir) && IsDirectoryEmpty(subDir))
+                    {
+                        try
+                        {
+                            Directory.Delete(subDir, false);
+                        }
+                        catch { }
+                    }
+                }
+
+                TryDeleteFile(manifestPath, log);
+            }
+            else
+            {
+                log("未检测到安装清单，已启用白名单安全清理模式（仅清理本软件核心程序文件）...");
+                string desktopExe = Path.Combine(normInstallDir, "CCTRCloudExportDesktop.exe");
+                TryDeleteFile(desktopExe, log);
+                string internalDir = Path.Combine(normInstallDir, "_internal");
+                if (Directory.Exists(internalDir) && File.Exists(Path.Combine(internalDir, "base_library.zip")))
+                {
+                    TryDeleteDir(internalDir, log);
+                }
+                else if (Directory.Exists(internalDir))
+                {
+                    log("安全跳过非本软件标准特征的 _internal 目录：" + internalDir);
+                }
+            }
 
             if (purgeUserData)
             {
@@ -120,22 +336,32 @@ namespace CCTRCloudSetup
                 TryDeleteDir(userData, log);
             }
 
-            log("文件清理完成，退出后将自动删除安装目录。");
+            log("程序文件安全清理完成（已启用白名单与清单保护，绝不删除您的个人文件）。");
         }
 
         internal static void ScheduleSelfDelete(string installDir)
         {
             try
             {
+                string normInstallDir = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 string selfExe = Process.GetCurrentProcess().MainModule != null
                     ? Process.GetCurrentProcess().MainModule.FileName
-                    : Path.Combine(installDir, "Uninstall.exe");
-                string cmd = string.Format(
-                    "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"{0}\" >nul 2>&1 & rmdir /s /q \"{1}\" >nul 2>&1",
+                    : Path.Combine(normInstallDir, "Uninstall.exe");
+                string manifestPath = Path.Combine(normInstallDir, InstallManifestName);
+
+                var sb = new StringBuilder();
+                sb.AppendFormat(
+                    "/c ping 127.0.0.1 -n 2 >nul & del /f /q \"{0}\" >nul 2>&1 & del /f /q \"{1}\" >nul 2>&1",
                     selfExe,
-                    installDir
+                    manifestPath
                 );
-                Process.Start(new ProcessStartInfo("cmd.exe", cmd)
+                // 仅在目录本身非受保护目录时尝试非递归 rmdir（目录非空时 Windows 会自动拒绝删除）
+                if (!IsProtectedOrUnsafeRoot(normInstallDir))
+                {
+                    sb.AppendFormat(" & rmdir \"{0}\" >nul 2>&1", normInstallDir);
+                }
+
+                Process.Start(new ProcessStartInfo("cmd.exe", sb.ToString())
                 {
                     CreateNoWindow = true,
                     UseShellExecute = false,

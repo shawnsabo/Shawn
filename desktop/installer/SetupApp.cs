@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -14,6 +16,8 @@ namespace CCTRCloudSetup
     {
         private const string AppDisplayName = "知卷 · AI 备考工坊";
         private const string AppVersion = "5.5.0";
+        private const string AppSubfolderName = "ZhiJuanStudio";
+        private const string InstallManifestName = "install_manifest.txt";
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";
 
         [STAThread]
@@ -73,11 +77,185 @@ namespace CCTRCloudSetup
             return 0;
         }
 
-        internal static void ExtractZipPayload(string resourceName, string installDir, Action<int> onProgress, Action<string> log)
+        internal static bool IsProtectedOrUnsafeRoot(string dir)
         {
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                return true;
+            }
+            string norm;
+            try
+            {
+                norm = Path.GetFullPath(dir.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                return true;
+            }
+            if (string.IsNullOrEmpty(norm))
+            {
+                return true;
+            }
+            string root = Path.GetPathRoot(norm) ?? "";
+            if (!string.IsNullOrEmpty(root) &&
+                string.Equals(norm, root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var protectedFolders = new[]
+            {
+                Environment.SpecialFolder.Desktop,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.CommonDesktopDirectory,
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.Personal,
+                Environment.SpecialFolder.CommonDocuments,
+                Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolder.CommonApplicationData,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.SystemX86,
+                Environment.SpecialFolder.StartMenu,
+                Environment.SpecialFolder.Programs,
+                Environment.SpecialFolder.CommonPrograms,
+                Environment.SpecialFolder.Favorites,
+                Environment.SpecialFolder.MyPictures,
+                Environment.SpecialFolder.MyMusic,
+                Environment.SpecialFolder.MyVideos,
+            };
+
+            var ancestorGuarded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sp in new[]
+            {
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.Windows,
+            })
+            {
+                try
+                {
+                    string p = Environment.GetFolderPath(sp);
+                    if (!string.IsNullOrWhiteSpace(p))
+                    {
+                        ancestorGuarded.Add(Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    }
+                }
+                catch { }
+            }
+
+            string prefixWithSep = norm + Path.DirectorySeparatorChar;
+            foreach (string guarded in ancestorGuarded)
+            {
+                if (guarded.StartsWith(prefixWithSep, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            foreach (var sf in protectedFolders)
+            {
+                try
+                {
+                    string p = Environment.GetFolderPath(sf);
+                    if (string.IsNullOrWhiteSpace(p))
+                    {
+                        continue;
+                    }
+                    string np = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(norm, np, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            try
+            {
+                string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrWhiteSpace(userProf))
+                {
+                    string downloads = Path.GetFullPath(Path.Combine(userProf, "Downloads")).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(norm, downloads, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                string tempDir = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(norm, tempDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        private static bool HasExistingAppMarker(string normDir)
+        {
+            return File.Exists(Path.Combine(normDir, "CCTRCloudExportDesktop.exe"))
+                || File.Exists(Path.Combine(normDir, InstallManifestName))
+                || File.Exists(Path.Combine(normDir, "_internal", "base_library.zip"));
+        }
+
+        internal static string ResolveSafeInstallDir(string rawDir, Action<string> log)
+        {
+            string fallback = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs",
+                "CCTRCloudExport"
+            );
+            string candidate = string.IsNullOrWhiteSpace(rawDir) ? fallback : rawDir.Trim();
+            string norm = Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+            if (IsProtectedOrUnsafeRoot(norm))
+            {
+                string safe = Path.Combine(norm, AppSubfolderName);
+                if (log != null)
+                {
+                    log("安全隔离：所选路径为桌面/用户文档/磁盘根目录或系统目录，已自动隔离至独立子目录：" + safe);
+                }
+                return safe;
+            }
+
+            if (Directory.Exists(norm) && !HasExistingAppMarker(norm))
+            {
+                bool hasOtherEntries = false;
+                try
+                {
+                    using (var en = Directory.EnumerateFileSystemEntries(norm).GetEnumerator())
+                    {
+                        hasOtherEntries = en.MoveNext();
+                    }
+                }
+                catch { }
+                if (hasOtherEntries)
+                {
+                    string safe = Path.Combine(norm, AppSubfolderName);
+                    if (log != null)
+                    {
+                        log("安全隔离：所选目录已包含其他文件，已自动隔离至独立子目录：" + safe);
+                    }
+                    return safe;
+                }
+            }
+
+            return norm;
+        }
+
+        internal static List<string> ExtractZipPayload(string resourceName, string installDir, Action<int> onProgress, Action<string> log)
+        {
+            var manifestFiles = new List<string>();
             Assembly asm = Assembly.GetExecutingAssembly();
             string internalDir = Path.Combine(installDir, "_internal");
-            if (Directory.Exists(internalDir))
+            if (Directory.Exists(internalDir) && File.Exists(Path.Combine(internalDir, "base_library.zip")))
             {
                 try { Directory.Delete(internalDir, true); } catch { }
             }
@@ -102,7 +280,7 @@ namespace CCTRCloudSetup
                     foreach (ZipArchiveEntry entry in archive.Entries)
                     {
                         doneEntries++;
-                        string relPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                        string relPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                         if (string.IsNullOrWhiteSpace(relPath))
                         {
                             continue;
@@ -131,12 +309,14 @@ namespace CCTRCloudSetup
                                 fs.Write(buffer, 0, read);
                             }
                         }
+                        manifestFiles.Add(relPath);
                         int pct = 5 + (int)Math.Min(73, (doneEntries * 73L) / totalEntries);
                         onProgress(pct);
                     }
                 }
                 onProgress(78);
             }
+            return manifestFiles;
         }
 
         internal static void ExtractGzipResource(string resourceName, string targetPath, Action<int> progressPct)
@@ -305,7 +485,7 @@ namespace CCTRCloudSetup
             return "";
         }
 
-        internal static void RunInstall(
+        internal static string RunInstall(
             string installDir,
             bool createDesktop,
             bool createStartMenu,
@@ -314,6 +494,7 @@ namespace CCTRCloudSetup
             Action<string> log
         )
         {
+            installDir = ResolveSafeInstallDir(installDir, log);
             log("正在准备安装目录：" + installDir);
             string normPrefix = installDir.TrimEnd('\\', '/') + "\\";
             string aiRuntimePrefix = Path.Combine(
@@ -350,11 +531,18 @@ namespace CCTRCloudSetup
 
             onProgress(5);
             log("正在释放主程序与跨系统独立运行环境 (Python / PySide6 / VC++ / OCR / SOCKS5)...");
-            ExtractZipPayload("app.zip", installDir, onProgress, log);
+            List<string> manifestFiles = ExtractZipPayload("app.zip", installDir, onProgress, log);
 
             onProgress(80);
             log("正在写入独立卸载程序 Uninstall.exe...");
             ExtractGzipResource("uninstall.gz", uninstallExe, _ => { });
+            manifestFiles.Add("Uninstall.exe");
+            manifestFiles.Add(InstallManifestName);
+            File.WriteAllLines(
+                Path.Combine(installDir, InstallManifestName),
+                manifestFiles,
+                new UTF8Encoding(false)
+            );
 
             onProgress(85);
             if (createDesktop)
@@ -416,6 +604,7 @@ namespace CCTRCloudSetup
 
             onProgress(100);
             log("全部安装与环境配置已完成！可直接启动使用。");
+            return installDir;
         }
 
         private sealed class SetupForm : Form
@@ -495,7 +684,7 @@ namespace CCTRCloudSetup
                     {
                         if (fbd.ShowDialog() == DialogResult.OK)
                         {
-                            _txtDir.Text = fbd.SelectedPath;
+                            _txtDir.Text = ResolveSafeInstallDir(fbd.SelectedPath, null);
                         }
                     }
                 };
@@ -637,12 +826,13 @@ namespace CCTRCloudSetup
                 bool menu = _chkMenu.Checked;
                 bool env = _chkEnv.Checked;
                 bool ok = false;
+                string actualDir = dir;
 
                 await Task.Run(() =>
                 {
                     try
                     {
-                        RunInstall(
+                        actualDir = RunInstall(
                             dir,
                             desk,
                             menu,
@@ -673,7 +863,8 @@ namespace CCTRCloudSetup
                 if (ok)
                 {
                     _installed = true;
-                    _installedExe = Path.Combine(dir, "CCTRCloudExportDesktop.exe");
+                    _txtDir.Text = actualDir;
+                    _installedExe = Path.Combine(actualDir, "CCTRCloudExportDesktop.exe");
                     _btnInstall.Text = _chkLaunch.Checked ? "完成并启动" : "完成";
                     _btnInstall.Enabled = true;
                     _btnEnvOnly.Enabled = true;
