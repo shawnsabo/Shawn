@@ -397,4 +397,88 @@ def test_setup_isolates_dirty_dir_and_uninstall_preserves_user_files(tmp_path: P
         _restore_uninstall_reg(reg_backup)
 
 
+def test_sprint1_4_formats_and_version_and_security_regressions(tmp_path: Path):
+    import zipfile
+    import pytest
+    import cctr_export
+    from cctr_export.core.database import ExportType, init_db, get_task, delete_task, record_completed_export
+    from cctr_export.core.formats import (
+        export_questions_to_anki_tsv,
+        export_questions_to_docx,
+        export_questions_to_xlsx,
+        save_local_bank,
+    )
+    from cctr_export.core.models import Option, Question
+    from cctr_export.plugins import list_registered_plugins
+    from cctr_export.plugins.ai_knowledge import (
+        KnowledgeTopic,
+        KnowledgeWorkspace,
+        export_knowledge_to_interactive_html,
+        export_knowledge_to_xlsx,
+    )
+
+    assert cctr_export.__version__ == "5.5.0"
+    assert list_registered_plugins()[0]["version"] == "5.5.0"
+
+    with pytest.raises(ValueError):
+        save_local_bank("evil", "test", [Question(id="1", question_type="单选题", subject_html="<p>Q</p>", answer="A", has_options=True, options=[Option(True, "opt")], is_choice=True)], bank_id="../evil")
+
+    qs = [
+        Question(
+            id="q'quote\"1",
+            question_type="单选题",
+            subject_html="<p>测试 <img src=\"javascript:alert(1)\" onerror=\"alert(1)\"> x &lt; y</p>",
+            answer="A",
+            has_options=True,
+            options=[Option(True, "选A"), Option(False, "选B"), Option(False, "C"), Option(False, "D"), Option(False, "E")],
+            subject_name="高数",
+            chapter_name="第一章",
+            analysis_html="<p>解析秘密</p>",
+            is_choice=True,
+        )
+    ]
+
+    xlsx_p = export_questions_to_xlsx(qs, tmp_path / "out.xlsx", variant="withoutAnswers", title="高数")
+    with zipfile.ZipFile(xlsx_p) as zf:
+        assert "xl/_rels/workbook.xml.rels" in zf.namelist()
+        sheet = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "解析秘密" not in sheet
+
+    docx_p = export_questions_to_docx(qs, tmp_path / "out.docx", variant="withoutAnswers", title="高数")
+    with zipfile.ZipFile(docx_p) as zf:
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+        assert "解析秘密" not in doc_xml
+        assert "【答案】" not in doc_xml
+
+    tsv_p = export_questions_to_anki_tsv(qs, tmp_path / "out.tsv", title="Deck\t1", variant="withoutAnswers")
+    tsv_txt = tsv_p.read_text(encoding="utf-8")
+    assert "javascript:" not in tsv_txt and "onerror=" not in tsv_txt
+    assert "解析秘密" not in tsv_txt
+
+    ws = KnowledgeWorkspace(
+        title="单引号与双表测试",
+        questions=qs,
+        topics=[KnowledgeTopic(id="tp1", name="考点1", question_ids=["q'quote\"1"])],
+    )
+    k_xlsx = export_knowledge_to_xlsx(ws, tmp_path / "k.xlsx", variant="withoutAnswers")
+    with zipfile.ZipFile(k_xlsx) as zf:
+        assert "xl/_rels/workbook.xml.rels" in zf.namelist()
+
+    k_html = export_knowledge_to_interactive_html(ws, tmp_path / "quiz.html")
+    html_txt = k_html.read_text(encoding="utf-8")
+    assert "data-qid=" in html_txt
+    assert "q&#39;quote&quot;1" in html_txt or "q\\'quote" in html_txt or "q'quote" in html_txt
+
+    init_db()
+    tid = record_completed_export(ExportType.DOCX, "AI 归档验证", str(docx_p), question_count=1)
+    try:
+        rec = get_task(tid)
+        assert rec is not None
+        assert rec.export_type == ExportType.DOCX
+        assert rec.output_path == str(docx_p)
+    finally:
+        delete_task(tid)
+
+
+
 

@@ -144,3 +144,85 @@ assert.ok(entries.has('xl/worksheets/sheet1.xml') && entries.has('xl/worksheets/
     )
     proc = subprocess.run([node, "--experimental-strip-types", str(runner)], capture_output=True, text=True)
     assert proc.returncode == 0, f"Node 22 verification failed:\n{proc.stderr}\n{proc.stdout}"
+
+
+def test_harmonyos_sprint4_parity_and_runtime_guards(tmp_path: Path):
+    import gzip
+    import shutil
+    import subprocess
+    from cctr_export.core.models import Option, Question
+
+    hm_root = ROOT / "harmonyos/entry/src/main/ets"
+    cctr_ets = (hm_root / "core/CctrApiClient.ets").read_text(encoding="utf-8")
+    assert "'client': 'web'" in cctr_ets
+    assert "'schoolid': schoolId" in cctr_ets
+    assert "act=studentpracticeapi&op=getPractiseCourseList" in cctr_ets
+    assert "act=studentpracticeapi&op=getStudentPractiseQuestionList" in cctr_ets
+    assert "FormatConverter.gunzipBytes" in cctr_ets
+    assert "Integrity.sniffImageMime" in cctr_ets
+
+    index_ets = (hm_root / "pages/Index.ets").read_text(encoding="utf-8")
+    assert "onBackPress(): boolean" in index_ets
+    assert "persistWorkspace()" in index_ets
+    assert ".fileAccess(false)" in index_ets
+    assert "loadDemoSampleQuestions" in index_ets
+
+    entry_ets = (hm_root / "entryability/EntryAbility.ets").read_text(encoding="utf-8")
+    assert "onConfigurationUpdate" in entry_ets and "sysDarkMode" in entry_ets
+
+    node = shutil.which("node") or r"C:\Users\shawn\AppData\Local\mise\installs\node\22.23.0\node.exe"
+    if not Path(node).exists():
+        return
+
+    stage = tmp_path / "hm_s4_stage"
+    stage.mkdir()
+    hm_core = hm_root / "core"
+    for name in ("Models.ets", "Integrity.ets", "FormatConverter.ets", "AiKnowledgeEngine.ets"):
+        src = (hm_core / name).read_text(encoding="utf-8")
+        src = re.sub(r"from '\./([^']+)'", r"from './\1.mts'", src)
+        (stage / f"{name[:-4]}.mts").write_text(src, encoding="utf-8")
+
+    gz_payload = gzip.compress("<p>GZIP压缩富文本公式 √2</p>".encode("utf-8"))
+    runner = stage / "verify_s4.mts"
+    runner.write_text(
+        f"""
+import assert from 'node:assert/strict';
+import {{ FormatConverter }} from './FormatConverter.mts';
+import {{ Integrity }} from './Integrity.mts';
+import {{ AiKnowledgeEngine }} from './AiKnowledgeEngine.mts';
+import {{ QuestionItem, QuestionOption, KnowledgeTopic }} from './Models.mts';
+
+const gz = new Uint8Array({list(gz_payload)});
+assert.equal(Integrity.bytesToUtf8(FormatConverter.gunzipBytes(gz)), '<p>GZIP压缩富文本公式 √2</p>');
+
+assert.throws(() => Integrity.sanitizeRichHtml('<script>alert(1)</script>'));
+const clean = Integrity.sanitizeRichHtml('<p onclick="alert(1)"><unknown>tag</unknown>ok</p>');
+assert.ok(!clean.includes('onclick') && clean.includes('&lt;unknown&gt;'));
+
+const q = new QuestionItem('q\\\'1', '单选题', '<p>题干</p>', 'A', true, [
+  new QuestionOption(true, 'A1'), new QuestionOption(false, 'B1'),
+  new QuestionOption(false, 'C1'), new QuestionOption(false, 'D1'),
+  new QuestionOption(false, 'E1'), new QuestionOption(false, 'F1'),
+], '学科', '章节', '', true);
+const tsv = Integrity.bytesToUtf8(FormatConverter.exportToAnkiTsv([q], '测试', 'withoutAnswers'));
+assert.ok(tsv.includes('无答案自测模式已隐藏'));
+
+const xlsx6 = AiKnowledgeEngine.exportFusedXlsx('多选测试', [new KnowledgeTopic('tp1', '考点', '核心高频', '', [], [], ['q\\\'1'])], [q]);
+const zEntries = FormatConverter.readZipEntries(xlsx6);
+const sheet2 = Integrity.bytesToUtf8(zEntries.get('xl/worksheets/sheet2.xml')!);
+assert.ok(sheet2.includes('选项E') && sheet2.includes('选项F') && sheet2.includes('F1'));
+
+const notesOnly = AiKnowledgeEngine.parseKnowledgeGraphJson(JSON.stringify({{
+  schema: 'cctr_ai_knowledge_v1',
+  title: '纯笔记图谱',
+  topics: [{{ id: 't1', name: '专题1', importance: '核心高频', summary_md: '要点' }}],
+  notes: [{{ id: 'n1', title: '笔记1', source_type: 'md', raw_text: '内容' }}],
+  questions: []
+}}));
+assert.ok(notesOnly !== null && notesOnly.notes.length === 1 && notesOnly.questions.length === 0);
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run([node, "--experimental-strip-types", str(runner)], capture_output=True, text=True)
+    assert proc.returncode == 0, f"Node 22 Sprint 4 parity failed:\n{proc.stderr}\n{proc.stdout}"
+

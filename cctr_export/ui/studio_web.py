@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.api import CCTRClient
 from ..core.captcha_ocr import is_ocr_available, recognize_captcha
 from ..core.database import (
@@ -1874,7 +1875,7 @@ class DesktopBridge(QObject):
         bi_st = builtin_ai.status()
         self._last_builtin_running = bool(bi_st.get("running", False))
         payload = {
-            "version": "5.5.0",
+            "version": __version__,
             "ocrAvailable": is_ocr_available(),
             "darkMode": bool(settings.get("dark_mode", False)),
             "exportDir": str(get_export_dir()),

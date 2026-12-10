@@ -518,7 +518,9 @@ export class AiKnowledgeEngine {
       return new NoteItem(nid, baseTitle, 'image', '', `data:${mime};base64,${Integrity.base64Encode(bytes)}`, '', [], [], baseTitle);
     }
     let raw = '';
-    if (ext === 'docx') {
+    if (ext === 'pdf') {
+      throw new Error('鸿蒙端暂不支持直接提取二进制或扫描 PDF 文字，请转为 Word/Markdown/TXT 或截图拍照后导入');
+    } else if (ext === 'docx') {
       const entries = FormatConverter.readZipEntries(bytes);
       const doc = entries.get('word/document.xml');
       if (doc) {
@@ -1370,13 +1372,13 @@ export class AiKnowledgeEngine {
         new QuestionItem(
           `var_${Date.now()}_${i}`,
           `${s.questionType}（巩固变式）`,
-          `<p>【变式巩固】${Integrity.htmlToPlainText(s.subjectHtml)}</p>`,
+          `<p>【变式巩固】${Integrity.escapeHtml(Integrity.htmlToPlainText(s.subjectHtml))}</p>`,
           newAns || s.answer,
           true,
           reversed,
           s.subjectName,
           topic.name,
-          s.analysisHtml || `<p>围绕「${topic.name}」核心结论辨析选项。</p>`,
+          s.analysisHtml || `<p>围绕「${Integrity.escapeHtml(topic.name)}」核心结论辨析选项。</p>`,
           true
         )
       );
@@ -1435,8 +1437,8 @@ export class AiKnowledgeEngine {
     const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${Integrity.escapeHtml(title)} · 知卷交互刷题</title>
 <style>body{margin:0;font-family:"HarmonyOS Sans SC","PingFang SC",sans-serif;background:#f5f4f0;color:#161615;}header{position:sticky;top:0;background:#fff;border-bottom:1px solid #e3dfd7;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;}main{max-width:860px;margin:14px auto;padding:0 12px 40px;}.card{background:#fff;border:1px solid #e3dfd7;border-radius:10px;padding:16px;margin-bottom:14px;}.opt{display:block;width:100%;text-align:left;margin:6px 0;padding:9px 12px;border:1px solid #e3dfd7;border-radius:7px;background:#fff;cursor:pointer;}.opt.right{background:#ebf7f1;border-color:#1b6b4f;font-weight:600;}.opt.wrong{background:#fdf0ee;border-color:#c83e2b;}.btn{border:1px solid #d4cfc5;background:#faf9f6;padding:6px 12px;border-radius:6px;cursor:pointer;}.btn.active{background:#161615;color:#fff;}</style></head><body>
-<header><strong>${Integrity.escapeHtml(title)} · 鸿蒙交互刷题讲义</strong><div><span id="stat" style="font-size:12px;margin-right:8px;"></span><button class="btn active" id="bS" onclick="setM('study')">📖 背题精讲</button> <button class="btn" id="bQ" onclick="setM('quiz')">✍️ 自测刷题</button></div></header>
-<main id="main"></main><script>const DATA=${dataJson};let M='study';const P={},D={},MK={};function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}function setM(m){M=m;bS.classList.toggle('active',m==='study');bQ.classList.toggle('active',m==='quiz');render();}function pick(id,i,mu){if(M!=='quiz')return;if(!mu){P[id]=[i];render();return;}if(P[id])return;const s=new Set(D[id]||[]);s.has(i)?s.delete(i):s.add(i);D[id]=Array.from(s);render();}function subM(id){if((D[id]||[]).length){P[id]=D[id].slice().sort();render();}}function render(){let tot=0,ok=0,dn=0;main.innerHTML=DATA.topics.map((t,ti)=>'<section class="card"><h2>'+(ti+1)+'. '+esc(t.name)+' ['+esc(t.importance)+']</h2><div>'+(t.summary_html||'')+(t.formulas.length?'<p><b>核心公式：</b>'+t.formulas.map(esc).join(' ； ')+'</p>':'')+'</div>'+t.questions.map((q,qi)=>{tot++;const p=P[q.id];let sh=M==='study';if(q.options.length&&p){dn++;sh=true;const tr=q.options.map((o,k)=>o.is_true?k:-1).filter(k=>k>=0);if(p.length===tr.length&&p.every((v,k)=>v===tr[k]))ok++;}else if(!q.options.length&&MK[q.id]!==undefined){dn++;sh=true;if(MK[q.id])ok++;}return '<div style="border-top:1px solid #eee;padding:10px 0;"><div><b>#'+(qi+1)+' ['+esc(q.type)+']</b> '+esc(q.stem)+'</div>'+q.options.map((o,oi)=>{let c='opt';if(sh&&o.is_true)c+=' right';else if(p&&p.includes(oi)&&!o.is_true)c+=' wrong';return '<button class="'+c+'" onclick="pick(\\''+esc(q.id)+'\\','+oi+','+q.is_multi+')">'+o.label+'. '+esc(o.text)+'</button>';}).join('')+(M==='quiz'&&q.options.length&&q.is_multi&&!p?'<button class="btn" onclick="subM(\\''+esc(q.id)+'\\')">确认多选答案</button>':'')+(M==='quiz'&&!q.options.length&&MK[q.id]===undefined?'<button class="btn" onclick="MK[\\''+esc(q.id)+'\\']=true;render()">✅ 我答对了</button> <button class="btn" onclick="MK[\\''+esc(q.id)+'\\']=false;render()">❌ 记入待复习</button>':'')+(sh?'<div style="margin-top:6px;"><b>答案：</b>'+esc(q.answer)+(q.analysis?'<br><b>解析：</b>'+esc(q.analysis):'')+'</div>':'')+'</div>';}).join('')+'</section>').join('');stat.textContent=M==='quiz'?'已判分 '+dn+'/'+tot+' · 正确 '+ok:'共 '+DATA.topics.length+' 考点 / '+tot+' 题';}render();</script></body></html>`;
+<header><strong>${Integrity.escapeHtml(title)} · 鸿蒙交互刷题讲义</strong><div><span id="stat" style="font-size:12px;margin-right:8px;"></span><button class="btn active" id="bS">📖 背题精讲</button> <button class="btn" id="bQ">✍️ 自测刷题</button></div></header>
+<main id="main"></main><script>const DATA=${dataJson};let M='study';const P={},D={},MK={};function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}function escAttr(s){return esc(s).replace(/'/g,'&#39;');}function setM(m){M=m;document.getElementById('bS').classList.toggle('active',m==='study');document.getElementById('bQ').classList.toggle('active',m==='quiz');render();}document.getElementById('bS').addEventListener('click',()=>setM('study'));document.getElementById('bQ').addEventListener('click',()=>setM('quiz'));document.getElementById('main').addEventListener('click',e=>{const btn=e.target.closest('[data-act]');if(!btn)return;const act=btn.getAttribute('data-act'),id=btn.getAttribute('data-qid')||'';if(act==='pick'){pick(id,Number(btn.getAttribute('data-oi')),btn.getAttribute('data-mu')==='1');}else if(act==='sub'){subM(id);}else if(act==='ok'){MK[id]=true;render();}else if(act==='bad'){MK[id]=false;render();}});function pick(id,i,mu){if(M!=='quiz')return;if(!mu){P[id]=[i];render();return;}if(P[id])return;const s=new Set(D[id]||[]);s.has(i)?s.delete(i):s.add(i);D[id]=Array.from(s);render();}function subM(id){if((D[id]||[]).length){P[id]=D[id].slice().sort();render();}}function render(){let tot=0,ok=0,dn=0;document.getElementById('main').innerHTML=DATA.topics.map((t,ti)=>'<section class="card"><h2>'+(ti+1)+'. '+esc(t.name)+' ['+esc(t.importance)+']</h2><div>'+(t.summary_html||'')+(t.formulas.length?'<p><b>核心公式：</b>'+t.formulas.map(esc).join(' ； ')+'</p>':'')+'</div>'+t.questions.map((q,qi)=>{tot++;const p=P[q.id];let sh=M==='study';if(q.options.length&&p){dn++;sh=true;const tr=q.options.map((o,k)=>o.is_true?k:-1).filter(k=>k>=0);if(p.length===tr.length&&p.every((v,k)=>v===tr[k]))ok++;}else if(!q.options.length&&MK[q.id]!==undefined){dn++;sh=true;if(MK[q.id])ok++;}return '<div style="border-top:1px solid #eee;padding:10px 0;"><div><b>#'+(qi+1)+' ['+esc(q.type)+']</b> '+esc(q.stem)+'</div>'+q.options.map((o,oi)=>{let c='opt',tag='';if(sh&&o.is_true){c+=' right';tag=' ✓';}else if(p&&p.includes(oi)&&!o.is_true){c+=' wrong';tag=' ✗';}return '<button class="'+c+'" data-act="pick" data-qid="'+escAttr(q.id)+'" data-oi="'+oi+'" data-mu="'+(q.is_multi?'1':'0')+'">'+esc(o.label)+'. '+esc(o.text)+tag+'</button>';}).join('')+(M==='quiz'&&q.options.length&&q.is_multi&&!p?'<button class="btn" data-act="sub" data-qid="'+escAttr(q.id)+'">确认多选答案</button>':'')+(M==='quiz'&&!q.options.length&&MK[q.id]===undefined?'<button class="btn" data-act="ok" data-qid="'+escAttr(q.id)+'">✅ 我答对了</button> <button class="btn" data-act="bad" data-qid="'+escAttr(q.id)+'">❌ 记入待复习</button>':'')+(sh?'<div style="margin-top:6px;"><b>答案：</b>'+esc(q.answer)+(q.analysis?'<br><b>解析：</b>'+esc(q.analysis):'')+'</div>':'')+'</div>';}).join('')+'</section>').join('');document.getElementById('stat').textContent=M==='quiz'?'已判分 '+dn+'/'+tot+' · 正确 '+ok:'共 '+DATA.topics.length+' 考点 / '+tot+' 题';}render();</script></body></html>`;
     return Integrity.utf8ToBytes(html);
   }
 
@@ -1506,8 +1508,18 @@ export class AiKnowledgeEngine {
       qMap.set(questions[i].id, questions[i]);
     }
     const hideAns = variantKey === 'withoutAnswers';
+    let maxOpts = 4;
+    for (let i = 0; i < questions.length; i++) {
+      if (questions[i].options.length > maxOpts) {
+        maxOpts = Math.min(26, questions[i].options.length);
+      }
+    }
+    const optHeaders: string[] = [];
+    for (let oi = 0; oi < maxOpts; oi++) {
+      optHeaders.push(`选项${String.fromCharCode(65 + oi)}`);
+    }
     const sheet1Rows: string[][] = [['序号', '核心考点', '重要度', '考点笔记精要', '核心公式与结论', '关联题数']];
-    const sheet2Rows: string[][] = [['所属考点', '题型', '题干', '选项A', '选项B', '选项C', '选项D', '答案', '解析']];
+    const sheet2Rows: string[][] = [['所属考点', '题型', '题干'].concat(optHeaders, ['答案', '解析'])];
 
     for (let ti = 0; ti < topics.length; ti++) {
       const tp = topics[ti];
@@ -1529,7 +1541,7 @@ export class AiKnowledgeEngine {
           q.questionType,
           AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.subjectHtml))
         ];
-        for (let oi = 0; oi < 4; oi++) {
+        for (let oi = 0; oi < maxOpts; oi++) {
           row.push(oi < q.options.length ? AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.options[oi].html)) : '');
         }
         row.push(hideAns ? '' : AiKnowledgeEngine.prettifyMathText(Integrity.htmlToPlainText(q.answer)));
@@ -1631,7 +1643,10 @@ export class AiKnowledgeEngine {
         return null;
       }
       const gTitle = String(root['title'] ?? 'AI 知识图谱').trim() || 'AI 知识图谱';
-      const qsRes = FormatConverter.importFromText(`${gTitle}.json`, jsonText);
+      const rawQs = (root['questions'] as Object[]) || [];
+      const restoredQs = rawQs.length > 0
+        ? FormatConverter.importFromText(`${gTitle}.json`, jsonText).questions
+        : [];
       const rawNotes = (root['notes'] as Record<string, Object>[]) || [];
       const notes: NoteItem[] = [];
       for (let i = 0; i < rawNotes.length; i++) {
@@ -1671,7 +1686,7 @@ export class AiKnowledgeEngine {
           )
         );
       }
-      return new RestoredGraph(gTitle, qsRes.questions, notes, topics);
+      return new RestoredGraph(gTitle, restoredQs, notes, topics);
     } catch (_e) {
       return null;
     }

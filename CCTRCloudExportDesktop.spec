@@ -48,14 +48,18 @@ try:
     import PySide6
 
     _pyside_dir = Path(PySide6.__file__).resolve().parent
+    _missing_rt = [n for n in _runtime_dll_names if not (_pyside_dir / n).is_file()]
+    if _missing_rt:
+        raise SystemExit(f'FATAL: Missing required VC++ runtime DLL(s) in PySide6: {_missing_rt}')
     for _dll_name in _runtime_dll_names:
         _src = _pyside_dir / _dll_name
-        if _src.is_file():
-            binaries.append((str(_src), '.'))
-            if _dll_name in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
-                binaries.append((str(_src), 'onnxruntime/capi'))
-except Exception:
-    pass
+        binaries.append((str(_src), '.'))
+        if _dll_name in ('msvcp140.dll', 'msvcp140_1.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
+            binaries.append((str(_src), 'onnxruntime/capi'))
+except SystemExit:
+    raise
+except Exception as _exc:
+    raise SystemExit(f'FATAL: Failed to locate PySide6 VC++ runtime DLLs: {_exc}')
 
 a = Analysis(
     ['main.py'],
@@ -123,12 +127,18 @@ def _should_drop_bundle_entry(dest_norm: str, src_norm: str) -> bool:
     # 2. 排除 PIL avif 编解码大二进制（板书/题图仅用 PNG/JPEG/WEBP/BMP）
     if base.startswith('_avif.') and ('pil/' in dest_norm or '/pil/' in src_norm):
         return True
-    # 3. 排除 QtWebEngine 调试/开发者资源包与软光栅超大备份（保留系统 D3D / GPU）
-    if base in (
-        'qtwebengine_devtools_resources.debug.pak',
-        'qtwebengine_resources.debug.pak',
-        'qtwebengine_devtools_resources.pak',
-        'opengl32sw.dll',
+    # 3. 排除 QtWebEngine 调试资源包，但保留 opengl32sw.dll 作为无显卡/RDP/虚拟机兜底软光栅
+    if (
+        base in (
+            'qtwebengine_devtools_resources.debug.pak',
+            'qtwebengine_resources.debug.pak',
+            'qtwebengine_devtools_resources.pak',
+        )
+        or base.endswith('.debug.bin')
+        or base.endswith('.debug.pak')
+        or base.startswith('qmldbg_')
+        or '/qmltooling/' in dest_norm
+        or '/qmltooling/' in src_norm
     ):
         return True
     # 4. 仅保留 QtWidgets + QWebEngineView 所需的精确 Qt6*.dll 闭环，移除 Quick3D / Pdf / ShaderTools / Controls2
@@ -139,7 +149,7 @@ def _should_drop_bundle_entry(dest_norm: str, src_norm: str) -> bool:
         return True
     if 'qtwebengine_locales/' in dest_norm and base not in ('zh-cn.pak', 'en-us.pak'):
         return True
-    if dest_norm.startswith('pyside6/translations/') and base.endswith('.qm') and ('zh_cn' not in base and 'en' not in base):
+    if dest_norm.startswith('pyside6/translations/') and base.endswith('.qm') and not (base.endswith('_zh_cn.qm') or base.endswith('_en.qm')):
         return True
     return False
 
@@ -169,18 +179,24 @@ for _dest, _src, _typecode in a.binaries:
     _seen_dests.add(_dest_norm)
     _filtered_binaries.append((_dest, _src, _typecode))
 
-# 构建期强制校验：确认最终二进制清单 0 个来自宿主机 Windows 系统目录
-for _d, _s, _t in _filtered_binaries:
-    _sn = str(_s).replace('\\', '/').lower()
-    if _sn.startswith(_win_dir_norm) or '/windows/system32/' in _sn:
-        raise SystemExit(f'FATAL: Forbidden host OS binary detected in bundle: {_s}')
-
-a.binaries = _filtered_binaries
 a.datas = [
     (_dest, _src, _typecode)
     for (_dest, _src, _typecode) in a.datas
     if not _should_drop_bundle_entry(str(_dest).replace('\\', '/').lower(), str(_src).replace('\\', '/').lower())
 ]
+
+# 构建期强制校验：确认最终 binaries 与 datas 均 0 个来自宿主机 Windows 系统目录
+for _d, _s, _t in (_filtered_binaries + a.datas):
+    _sn = str(_s).replace('\\', '/').lower()
+    if (
+        _sn.startswith(_win_dir_norm)
+        or '/windows/system32/' in _sn
+        or '/windows/syswow64/' in _sn
+        or '/windows/winsxs/' in _sn
+    ):
+        raise SystemExit(f'FATAL: Forbidden host OS binary/asset detected in bundle: {_s}')
+
+a.binaries = _filtered_binaries
 
 pyz = PYZ(a.pure)
 

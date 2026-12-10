@@ -17,9 +17,21 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseStorePath = System.getenv("CCTR_KEYSTORE_PATH")?.takeIf { it.isNotBlank() && file(it).isFile }
+    signingConfigs {
+        if (releaseStorePath != null) {
+            create("releaseEnv") {
+                storeFile = file(releaseStorePath)
+                storePassword = System.getenv("CCTR_KEYSTORE_PASS") ?: ""
+                keyAlias = System.getenv("CCTR_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("CCTR_KEY_PASS") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseStorePath != null) signingConfigs.getByName("releaseEnv") else signingConfigs.getByName("debug")
             isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(

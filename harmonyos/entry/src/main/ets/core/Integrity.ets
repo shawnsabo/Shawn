@@ -136,39 +136,113 @@ export class Integrity {
     return /选择|单选|多选|不定项/.test(qtype);
   }
 
+  static sniffImageMime(bytes: Uint8Array): string | null {
+    if (bytes.length < 8) {
+      return null;
+    }
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return 'image/png';
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+      return 'image/gif';
+    }
+    if (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  }
+
+  static hasVisibleRichContent(rawHtml: string): boolean {
+    const t = rawHtml.trim();
+    if (t.length === 0) {
+      return false;
+    }
+    if (Integrity.htmlToPlainText(t).length > 0) {
+      return true;
+    }
+    return /<(?:img|svg|math|path|rect|circle|ellipse|line|polygon|polyline)\b/i.test(t);
+  }
+
   static sanitizeRichHtml(raw: string): string {
     const trimmed = raw.trim();
     if (trimmed.length === 0) {
       return '';
     }
-    if (/<(?:script|iframe|object|embed|applet)\b/i.test(trimmed)) {
+    if (/<(?:script|iframe|frame|frameset|object|embed|applet|base|foreignobject)\b/i.test(trimmed)) {
       throw new Error('检测到不安全的脚本或内嵌标签');
     }
-    // 校验所有图片域名合法性并升级 http OSS 链接
-    const imgChecked = trimmed.replace(
-      /(<img\b[^>]*?\bsrc\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi,
-      (_all: string, prefix: string, d1: string, d2: string, d3: string): string => {
-        let src = (d1 || d2 || d3 || '').trim();
-        if (DATA_IMG_RE.test(src)) {
-          return `${prefix}"${src}"`;
-        }
-        if (!ALLOWED_IMG_RE.test(src)) {
-          throw new Error(`图片来源不在允许域：${src.slice(0, 80)}`);
-        }
-        if (src.startsWith('http://')) {
-          src = 'https://' + src.slice(7);
-        } else if (src.startsWith('//')) {
-          src = 'https:' + src;
-        }
-        return `${prefix}"${src}"`;
-      }
-    );
-    // 剥离行内混乱字号与字体以及 on* 事件属性，统一为 10.5pt 标准排版
-    return imgChecked
+    const allowedTags = new Set<string>([
+      'p', 'div', 'span', 'a', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+      'strong', 'b', 'em', 'i', 'u', 's', 'sup', 'sub', 'code', 'kbd', 'samp',
+      'v' + 'ar', 'mark', 'del', 'ins', 'small', 'q', 'cite', 'dfn', 'abbr',
+      'ol', 'ul', 'li', 'dl', 'dt', 'dd', 'table', 'thead', 'tbody', 'tfoot',
+      'tr', 'td', 'th', 'caption', 'colgroup', 'col', 'img', 'blockquote', 'pre', 'section',
+      'math', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'msubsup', 'mfrac',
+      'msqrt', 'mroot', 'mtable', 'mtr', 'mtd', 'mtext', 'mspace', 'mstyle',
+      'mover', 'munder', 'munderover', 'semantics', 'annotation', 'mfenced',
+      'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline',
+      'polygon', 'text', 'tspan', 'defs', 'lineargradient', 'radialgradient', 'stop', 'desc'
+    ]);
+    let cleaned = trimmed
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<\?xml\b[^>]*\?>/gi, '')
+      .replace(/<xml\b[^>]*>[\s\S]*?<\/xml>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<link\b[^>]*>/gi, '')
+      .replace(/<meta\b[^>]*>/gi, '')
       .replace(/<tabody\b/gi, '<tbody')
-      .replace(/<\/tabody>/gi, '</tbody>')
-      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/font-(?:size|family)\s*:[^;"']+;?/gi, '');
+      .replace(/<\/tabody>/gi, '</tbody>');
+
+    cleaned = cleaned.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9_.:-]*)([^>]*)>/g,
+      (full: string, slash: string, rawTag: string, rawAttrs: string): string => {
+        const tag = rawTag.toLowerCase();
+        if (!allowedTags.has(tag)) {
+          return Integrity.escapeHtml(full);
+        }
+        if (slash.length > 0) {
+          return `</${tag}>`;
+        }
+        let attrs = rawAttrs
+          .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+          .replace(/font-(?:size|family)\s*:[^;"']+;?/gi, '')
+          .replace(/\b(?:javascript|vbscript|data\s*:\s*text\/html):/gi, '');
+        if (tag === 'img') {
+          const m = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
+          let src = (m ? (m[1] || m[2] || m[3] || '') : '').trim();
+          if (src.length === 0) {
+            return '';
+          }
+          if (!DATA_IMG_RE.test(src)) {
+            if (!ALLOWED_IMG_RE.test(src)) {
+              throw new Error(`图片来源不在允许域：${src.slice(0, 80)}`);
+            }
+            if (src.startsWith('http://')) {
+              src = 'https://' + src.slice(7);
+            } else if (src.startsWith('//')) {
+              src = 'https:' + src;
+            }
+          }
+          attrs = attrs.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i, `src="${Integrity.escapeHtml(src)}"`);
+        } else if (tag === 'a') {
+          attrs = attrs.replace(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i,
+            (_am: string, h1: string, h2: string, h3: string): string => {
+              const hv = (h1 || h2 || h3 || '').trim();
+              if (!/^https?:\/\//i.test(hv)) {
+                return 'href="#"';
+              }
+              return `href="${Integrity.escapeHtml(hv)}"`;
+            });
+        }
+        return `<${tag}${attrs}>`;
+      });
+    return cleaned;
   }
 
   static validateQuestions(questions: QuestionItem[]): void {

@@ -9,8 +9,8 @@ if (-not $hvigorCmd -and $env:DEVECO_SDK_HOME) {
 }
 
 if (-not $hvigorCmd) {
-    Write-Host "提示: 未检测到全局 hvigorw，请使用 Huawei DevEco Studio 5.0+ 直接打开 harmonyos 目录构建签名 HAP，或将 DevEco tools\hvigor\bin 加入 PATH 后重跑本脚本。"
-    exit 0
+    Write-Error "未检测到全局 hvigorw，请使用 Huawei DevEco Studio 5.0+ 直接打开 harmonyos 目录，或将 DevEco tools\hvigor\bin 加入 PATH 后重跑本脚本。"
+    exit 1
 }
 
 & $hvigorCmd assembleHap --mode module -p product=default -p buildMode=release --no-daemon

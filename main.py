@@ -102,6 +102,7 @@ def _run_self_check(out_file: str = "") -> int:
     from PIL import Image
     from PySide6.QtCore import QCoreApplication, Qt
     from PySide6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
+    from cctr_export import __version__
     from cctr_export.core.captcha_ocr import is_ocr_available
     from cctr_export.core.database import init_db
     from cctr_export.core.integrity import sanitize_rich_html
@@ -136,7 +137,7 @@ def _run_self_check(out_file: str = "") -> int:
         raise RuntimeError("加密或视觉库缺失")
     QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     summary = (
-        f"SELF_CHECK_OK ocr={ocr_ok} ort={onnxruntime.__version__} "
+        f"SELF_CHECK_OK ver={__version__} ocr={ocr_ok} ort={onnxruntime.__version__} "
         f"export_dir={export_dir}"
     )
     if out_file:

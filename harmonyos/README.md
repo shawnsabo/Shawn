@@ -11,7 +11,8 @@
   - 分节 TF-IDF 语义聚类、跨章板书公式路由与子句级公式去重；
   - 四大免打字复习场景 + 系统剪贴板 (`@kit.BasicServicesKit` `pasteboard`) 一键复制并拉起豆包 / 通义千问 / Kimi / 腾讯元宝；
   - 支持局域网直连电脑端「知卷内置 AI (`llama-server` / `Ollama`)」与云端多模态 API、私教讲题与 CoT 变式题代数验算守卫；
-  - 原生「背题精讲 / 刷题自测」双模式切换。
+  - 原生「背题精讲 / 刷题自测」双模式切换、主观题先看参考答案再自评、错题过滤、单题重做与离线/远程 AI 私教；
+  - 工作区进度自动保存至沙盒 (`filesDir/zhijuan_workspace.json`)，并随系统深色模式动态适配。
 
 ## 编译与运行方式
 1. 使用 **Huawei DevEco Studio 5.0.1+** 直接打开本 `harmonyos` 目录；

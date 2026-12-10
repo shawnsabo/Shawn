@@ -4,6 +4,7 @@
  */
 import { http } from '@kit.NetworkKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { FormatConverter } from './FormatConverter';
 import { Integrity } from './Integrity';
 import { ChapterItem, PracticeItem, QuestionItem, QuestionOption, QuestionTypeItem } from './Models';
 
@@ -92,12 +93,15 @@ export class CctrApiClient {
         header: reqHeaders
       });
       this.captureSetCookie(resp.header as Record<string, Object>);
+      if (resp.responseCode < 200 || resp.responseCode >= 300) {
+        throw new Error(`获取验证码失败（HTTP ${resp.responseCode}）`);
+      }
       const buf = resp.result as ArrayBuffer;
       const bytes = new Uint8Array(buf);
-      if (bytes.length < 32) {
-        throw new Error('验证码响应无效');
+      const mime = Integrity.sniffImageMime(bytes);
+      if (!mime) {
+        throw new Error('验证码响应不是有效的图片');
       }
-      const mime = bytes[0] === 0x89 && bytes[1] === 0x50 ? 'image/png' : 'image/jpeg';
       return `data:${mime};base64,${Integrity.base64Encode(bytes)}`;
     } finally {
       client.destroy();
@@ -130,10 +134,16 @@ export class CctrApiClient {
         header: reqHeaders
       });
       this.captureSetCookie(resp.header as Record<string, Object>);
+      if (resp.responseCode < 200 || resp.responseCode >= 300) {
+        throw new Error(`平台请求失败（HTTP ${resp.responseCode}）`);
+      }
       const txt = String(resp.result || '').trim();
       const obj = JSON.parse(txt) as Record<string, Object>;
-      if (Number(obj['code'] ?? 200) !== 200 && obj['datas'] && typeof (obj['datas'] as Record<string, Object>)['error'] === 'string') {
-        throw new Error(String((obj['datas'] as Record<string, Object>)['error']));
+      const code = Number(obj['code'] ?? -1);
+      if (code !== 200) {
+        const datas = obj['datas'] as Record<string, Object> | undefined;
+        const errMsg = datas && typeof datas['error'] === 'string' ? String(datas['error']) : `请求异常（code=${code}）`;
+        throw new Error(errMsg);
       }
       return obj;
     } finally {
@@ -154,9 +164,9 @@ export class CctrApiClient {
     const loginResp = await this.postForm(`${BASE_URL}?act=login`, {
       'username': username.trim(),
       'password': encPw,
-      'school': schoolId,
+      'schoolid': schoolId,
       'captcha': captcha.trim(),
-      'client': 'wap'
+      'client': 'web'
     });
     const datas = loginResp['datas'] as Record<string, Object>;
     if (typeof datas['error'] === 'string') {
@@ -170,32 +180,66 @@ export class CctrApiClient {
     return key;
   }
 
+  private decodeRichField(raw: string): string {
+    const compact = raw.replace(/\s+/g, '');
+    if (compact.length === 0) {
+      return '';
+    }
+    const gz = Integrity.base64Decode(compact);
+    if (gz.length === 0) {
+      return '';
+    }
+    const plain = FormatConverter.gunzipBytes(gz);
+    return Integrity.bytesToUtf8(plain);
+  }
+
   async getPracticeList(): Promise<PracticeItem[]> {
-    const resp = await this.postForm(`${BASE_URL}?act=student_practise&op=getPractiseList`, {
-      'key': this.authKey,
-      'curpage': '1',
-      'page': '200'
+    const resp = await this.postForm(`${BASE_URL}?act=studentpracticeapi&op=getPractiseCourseList`, {
+      'key': this.authKey
     });
-    const datas = resp['datas'] as Record<string, Object>;
-    const list = (datas['list'] as Record<string, Object>[]) || [];
+    const list = (resp['datas'] as Record<string, Object>[]) || [];
     const out: PracticeItem[] = [];
     for (let i = 0; i < list.length; i++) {
       const it = list[i];
+      const rawCount = String(it['questioncount'] ?? it['studentpractisequestioncount'] ?? '').trim();
+      const cnt = /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
       out.push(
         new PracticeItem(
-          Number(it['ID'] ?? i + 1),
-          String(it['courseid'] ?? ''),
-          String(it['practiseid'] ?? it['ID'] ?? ''),
-          String(it['teacherid'] ?? ''),
-          String(it['lesson_name'] ?? '课程练习'),
-          String(it['name'] ?? it['practise_name'] ?? '练习'),
-          String(it['teacher_name'] ?? ''),
+          Number(it['id'] ?? it['ID'] ?? i + 1),
+          String(it['courseid'] ?? it['courseId'] ?? '0'),
+          String(it['practiseid'] ?? it['practiseId'] ?? ''),
+          String(it['teacherid'] ?? it['teacherId'] ?? ''),
+          String(it['lessonname'] ?? it['lessonName'] ?? '课程练习'),
+          String(it['practicename'] ?? it['practiceName'] ?? '练习'),
+          String(it['teachernumber'] ?? it['teachername'] ?? ''),
           String(it['finishtime'] ?? ''),
-          Number(it['count'] ?? 0)
+          cnt
         )
       );
     }
     return out;
+  }
+
+  async getChapterAndQuestionTypes(practice: PracticeItem): Promise<[ChapterItem[], QuestionTypeItem[]]> {
+    try {
+      const resp = await this.postForm(`${BASE_URL}?act=studentpracticeapi&op=getChapterListAndQuestionTypeList`, {
+        'key': this.authKey,
+        'courseid': practice.courseId,
+        'practiseid': practice.practiseId
+      });
+      const datas = (resp['datas'] as Record<string, Object>) || {};
+      const chRaw = (datas['chapterList'] as Record<string, Object>[]) || [];
+      const qtRaw = (datas['questionTypeList'] as Record<string, Object>[]) || [];
+      const chapters = chRaw.map((c: Record<string, Object>): ChapterItem =>
+        new ChapterItem(String(c['id'] ?? ''), String(c['courseid'] ?? ''), String(c['name'] ?? ''))
+      );
+      const qtypes = qtRaw.map((qt: Record<string, Object>): QuestionTypeItem =>
+        new QuestionTypeItem(String(qt['questiontypeid'] ?? ''), String(qt['id'] ?? ''), String(qt['cname'] ?? ''))
+      );
+      return [chapters, qtypes];
+    } catch (_e) {
+      return [[], []];
+    }
   }
 
   async queryPracticeQuestions(
@@ -204,76 +248,181 @@ export class CctrApiClient {
     qtypes: QuestionTypeItem[] = [],
     practicedOnly: boolean = false
   ): Promise<QuestionItem[]> {
-    const pageSize = 50;
-    let curPage = 1;
-    let expectedTotal = -1;
-    const all: QuestionItem[] = [];
+    const catPair = await this.getChapterAndQuestionTypes(practice);
+    const chapterMap = new Map<string, string>();
+    const chapterOrder = new Map<string, number>();
+    for (let i = 0; i < catPair[0].length; i++) {
+      const ch = catPair[0][i];
+      chapterMap.set(ch.id, ch.name);
+      chapterOrder.set(ch.id, i);
+    }
+    const typeMap = new Map<string, string>();
+    const typeOrder = new Map<string, number>();
+    for (let i = 0; i < catPair[1].length; i++) {
+      const qt = catPair[1][i];
+      const key = qt.questionTypeId || qt.id;
+      typeMap.set(key, qt.name);
+      typeOrder.set(key, i);
+    }
 
-    while (curPage <= 100) {
+    const fetchPage = async (pageIdx: number, pt: number, idParam: string): Promise<[Record<string, Object>[], string[], number]> => {
       const form: Record<string, string> = {
         'key': this.authKey,
         'courseid': practice.courseId,
         'practiseid': practice.practiseId,
-        'curpage': String(curPage),
-        'page': String(pageSize),
-        'is_practise': practicedOnly ? '1' : '0'
+        'studentpractiseid': String(practice.id),
+        'teacherid': practice.teacherId,
+        'pagecount': '100',
+        'pageindex': String(pageIdx),
+        'practisetype': String(pt),
+        'statenum': '0',
+        'id': idParam,
+        'list': 'true',
+        'studentpractisequestioncount': String(practice.questionCount || 0)
       };
-      if (chapters.length === 1) {
-        form['chapter_id'] = chapters[0].id;
+      if (chapters.length > 0) {
+        form['chapterid'] = chapters.map((c: ChapterItem): string => c.id).join(',');
       }
-      if (qtypes.length === 1) {
-        form['question_type_id'] = qtypes[0].questionTypeId || qtypes[0].id;
+      if (qtypes.length > 0) {
+        form['questiontypeid'] = qtypes.map((qt: QuestionTypeItem): string => qt.questionTypeId || qt.id).join(',');
       }
-      const resp = await this.postForm(`${BASE_URL}?act=student_practise&op=getQuestionList`, form);
-      const datas = resp['datas'] as Record<string, Object>;
-      if (expectedTotal < 0 && datas['count'] !== undefined) {
-        expectedTotal = Number(datas['count']);
+      const resp = await this.postForm(`${BASE_URL}?act=studentpracticeapi&op=getStudentPractiseQuestionList`, form);
+      const datas = (resp['datas'] as Record<string, Object>) || {};
+      const qArr = (datas['questionlist'] as Record<string, Object>[]) || [];
+      const spArrRaw = (datas['split'] as Object[]) || [];
+      const split = spArrRaw.map((x: Object): string => String(x || ''));
+      const rawCnt = String(datas['questioncount'] ?? '').trim();
+      const repCnt = /^\d+$/.test(rawCnt) ? Number(rawCnt) : -1;
+      return [qArr, split, repCnt];
+    };
+
+    const pTypes = practicedOnly ? [1] : [0, 1];
+    const rawAll: Record<string, Object>[] = [];
+    const seenIds = new Set<string>();
+    let observedReported = -1;
+
+    for (let ti = 0; ti < pTypes.length; ti++) {
+      const pt = pTypes[ti];
+      const first = await fetchPage(1, pt, '');
+      const firstRaw = first[0];
+      const split = first[1];
+      const repCnt = first[2];
+      if (repCnt > 0 && observedReported < 0) {
+        observedReported = repCnt;
       }
-      const list = (datas['list'] as Record<string, Object>[]) || [];
-      if (list.length === 0) {
-        break;
+      if (firstRaw.length === 0 && split.length === 0) {
+        continue;
       }
-      for (let i = 0; i < list.length; i++) {
-        const r = list[i];
-        const qtype = String(r['question_type_name'] ?? r['type_name'] ?? '单选题');
-        const stemRaw = String(r['subject'] ?? r['title'] ?? '');
-        const ansRaw = String(r['answer'] ?? '');
-        const anaRaw = String(r['analysis'] ?? '');
-        const optsRaw = (r['options'] as Record<string, Object>[]) || [];
-        const opts: QuestionOption[] = [];
-        for (let k = 0; k < optsRaw.length; k++) {
-          const o = optsRaw[k];
-          opts.push(
-            new QuestionOption(
-              String(o['is_true'] ?? '0') === '1' || Boolean(o['isTrue']),
-              Integrity.sanitizeRichHtml(String(o['option_content'] ?? o['html'] ?? ''))
-            )
-          );
+      const bucket: Record<string, Object>[] = firstRaw.slice();
+      for (let pi = 1; pi < split.length; pi++) {
+        const cursor = split[pi];
+        if (!cursor) {
+          throw new Error(`第 ${pi + 1} 页游标无效`);
         }
-        all.push(
-          new QuestionItem(
-            String(r['ID'] ?? `${practice.practiseId}:${all.length + 1}`),
-            qtype,
-            Integrity.sanitizeRichHtml(stemRaw),
-            ansRaw || '略',
-            opts.length > 0,
-            opts,
-            practice.lessonName,
-            String(r['chapter_name'] ?? practice.practiceName),
-            Integrity.sanitizeRichHtml(anaRaw),
-            opts.length > 0 || Integrity.isChoiceQuestion(qtype)
-          )
-        );
+        const pg = await fetchPage(pi + 1, pt, cursor);
+        if (pg[0].length === 0) {
+          throw new Error(`第 ${pi + 1} 页为空，无法确认完整`);
+        }
+        for (let k = 0; k < pg[0].length; k++) {
+          bucket.push(pg[0][k]);
+        }
       }
-      if (!Boolean(resp['hasmore']) || list.length < pageSize) {
-        break;
+      for (let k = 0; k < bucket.length; k++) {
+        const qid = String(bucket[k]['questionid'] ?? '').trim();
+        if (qid.length === 0 || seenIds.has(qid)) {
+          throw new Error(`题目 ID 缺失或重复：${qid}`);
+        }
+        seenIds.add(qid);
+        rawAll.push(bucket[k]);
       }
-      curPage++;
     }
-    if (expectedTotal > 0 && all.length < expectedTotal) {
-      throw new Error(`分页拉取数量不完整（期望 ${expectedTotal} 题，实得 ${all.length} 题）`);
+
+    if (!practicedOnly) {
+      if (observedReported > 0 && rawAll.length < observedReported) {
+        throw new Error(`练习「${practice.practiceName}」题数不完整（接口报告 ${observedReported}，实得 ${rawAll.length}）`);
+      }
+      if (chapters.length === 0 && qtypes.length === 0 && practice.questionCount > 0 && rawAll.length < practice.questionCount) {
+        throw new Error(`练习「${practice.practiceName}」总题数不完整（平台报告 ${practice.questionCount}，实得 ${rawAll.length}）`);
+      }
     }
-    Integrity.validateQuestions(all);
-    return all;
+
+    rawAll.sort((a: Record<string, Object>, b: Record<string, Object>): number => {
+      const ca = chapterOrder.get(String(a['chapterid'] ?? '')) ?? chapterOrder.size;
+      const cb = chapterOrder.get(String(b['chapterid'] ?? '')) ?? chapterOrder.size;
+      if (ca !== cb) return ca - cb;
+      const ta = typeOrder.get(String(a['questiontypeid'] ?? '')) ?? typeOrder.size;
+      const tb = typeOrder.get(String(b['questiontypeid'] ?? '')) ?? typeOrder.size;
+      return ta - tb;
+    });
+
+    const out: QuestionItem[] = [];
+    for (let i = 0; i < rawAll.length; i++) {
+      const r = rawAll[i];
+      const qid = String(r['questionid'] ?? `${practice.practiseId}:${i + 1}`).trim();
+      const qtId = String(r['questiontypeid'] ?? '').trim();
+      const qtype = typeMap.get(qtId) ?? (String(r['questiontypename'] ?? '未分类题型').trim() || '未分类题型');
+      const choice = Integrity.isChoiceQuestion(qtype);
+      const stem = Integrity.sanitizeRichHtml(this.decodeRichField(String(r['subjecthtml_svg'] ?? '')));
+      const rawAnsHtml = Integrity.sanitizeRichHtml(this.decodeRichField(String(r['answerhtml_svg'] ?? '')));
+      const ansHtml = Integrity.hasVisibleRichContent(rawAnsHtml) ? rawAnsHtml : '';
+      const rawAnaHtml = Integrity.sanitizeRichHtml(this.decodeRichField(String(r['analysishtml_svg'] ?? '')));
+      const anaHtml = Integrity.hasVisibleRichContent(rawAnaHtml) ? rawAnaHtml : '';
+
+      const optsRaw = (r['options'] as Record<string, Object>[]) || [];
+      let opts: QuestionOption[] = [];
+      let hasOptions = Array.isArray(r['options']);
+      for (let k = 0; k < optsRaw.length; k++) {
+        const o = optsRaw[k];
+        const svgHtml = this.decodeRichField(String(o['questionoptionhtml_svg'] ?? ''));
+        const optHtml = Integrity.sanitizeRichHtml(svgHtml.length > 0 ? svgHtml : String(o['questionoptionhtml'] ?? o['content'] ?? ''));
+        const isTrueStr = String(o['istrue'] ?? '0').trim().toLowerCase();
+        const isTrue = isTrueStr === '1' || isTrueStr === 'true' || isTrueStr === 'yes';
+        opts.push(new QuestionOption(isTrue, optHtml));
+      }
+
+      const rawAnsStr = String(r['answer'] ?? r['rightanswer'] ?? r['correctanswer'] ?? '').trim();
+      let derived = '';
+      if (choice && opts.length > 0) {
+        const letters: string[] = [];
+        for (let oi = 0; oi < opts.length; oi++) {
+          if (opts[oi].isTrue) {
+            letters.push(String.fromCharCode(65 + oi));
+          }
+        }
+        derived = letters.join('、');
+      } else if (!choice && opts.length > 0) {
+        const trueOpts = opts.filter((o: QuestionOption): boolean => o.isTrue);
+        if (trueOpts.length === 1) {
+          derived = trueOpts[0].html;
+        } else if (trueOpts.length > 1) {
+          derived = '<div>' + trueOpts.map((o: QuestionOption): string => `<div>${o.html}</div>`).join('') + '</div>';
+        } else if (ansHtml.length === 0 && rawAnsStr.length === 0) {
+          derived = opts.length === 1
+            ? opts[0].html
+            : '<div>' + opts.map((o: QuestionOption, idx: number): string => `<div><strong>（空 ${idx + 1}）</strong>${o.html}</div>`).join('') + '</div>';
+          opts = [];
+          hasOptions = false;
+        }
+      }
+      const answer = ansHtml || rawAnsStr || derived || '（平台未提供参考答案）';
+      const chapId = String(r['chapterid'] ?? '').trim();
+      const chapName = chapId.length > 0 && chapId !== '0' ? (chapterMap.get(chapId) ?? '未分类章节') : '未分类章节';
+      out.push(
+        new QuestionItem(
+          `${practice.id}:${qid}`,
+          qtype,
+          stem,
+          answer,
+          hasOptions,
+          opts,
+          practice.lessonName || practice.practiceName || '未分类学科',
+          chapName,
+          anaHtml,
+          choice
+        )
+      );
+    }
+    Integrity.validateQuestions(out);
+    return out;
   }
 }

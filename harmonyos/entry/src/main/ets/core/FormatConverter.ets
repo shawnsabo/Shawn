@@ -186,13 +186,49 @@ export class FormatConverter {
       .replace(/&amp;/g, '&');
   }
 
+  private static readonly MAX_INFLATE_BYTES: number = 16 * 1024 * 1024;
+
+  static gunzipBytes(gzipBytes: Uint8Array): Uint8Array {
+    if (gzipBytes.length < 18 || gzipBytes[0] !== 0x1f || gzipBytes[1] !== 0x8b || gzipBytes[2] !== 0x08) {
+      throw new Error('GZIP 数据头无效');
+    }
+    const flg = gzipBytes[3];
+    let pos = 10;
+    if ((flg & 0x04) !== 0) {
+      if (pos + 2 > gzipBytes.length) throw new Error('GZIP FEXTRA 越界');
+      const xlen = gzipBytes[pos] | (gzipBytes[pos + 1] << 8);
+      pos += 2 + xlen;
+    }
+    if ((flg & 0x08) !== 0) {
+      while (pos < gzipBytes.length && gzipBytes[pos] !== 0) pos++;
+      pos++;
+    }
+    if ((flg & 0x10) !== 0) {
+      while (pos < gzipBytes.length && gzipBytes[pos] !== 0) pos++;
+      pos++;
+    }
+    if ((flg & 0x02) !== 0) {
+      pos += 2;
+    }
+    if (pos >= gzipBytes.length - 8) {
+      throw new Error('GZIP 载荷不完整');
+    }
+    return FormatConverter.inflateRaw(gzipBytes.slice(pos, gzipBytes.length - 8));
+  }
+
   /**
-   * 纯 ArkTS RFC 1951 DEFLATE 解压引擎（支持 STORED / Fixed Huffman / Dynamic Huffman，零外部原生库依赖）。
+   * 纯 ArkTS RFC 1951 DEFLATE 解压引擎（支持 STORED / Fixed Huffman / Dynamic Huffman，带 16MB 与越界防护）。
    */
   static inflateRaw(comp: Uint8Array): Uint8Array {
     let bitPos = 0;
     const totalBits = comp.length * 8;
     const out: number[] = [];
+    const pushByte = (b: number): void => {
+      if (out.length >= FormatConverter.MAX_INFLATE_BYTES) {
+        throw new Error('解压体积超过 16MB 安全上限');
+      }
+      out.push(b);
+    };
 
     const readBit = (): number => {
       if (bitPos >= totalBits) {
@@ -284,7 +320,7 @@ export class FormatConverter {
         const len = comp[byteOff] | (comp[byteOff + 1] << 8);
         bitPos = (byteOff + 4) * 8;
         for (let i = 0; i < len && byteOff + 4 + i < comp.length; i++) {
-          out.push(comp[byteOff + 4 + i]);
+          pushByte(comp[byteOff + 4 + i]);
         }
         bitPos = (byteOff + 4 + len) * 8;
       } else if (btype === 1 || btype === 2) {
@@ -308,6 +344,9 @@ export class FormatConverter {
           const hlit = readBits(5) + 257;
           const hdist = readBits(5) + 1;
           const hclen = readBits(4) + 4;
+          if (hlit > 286 || hdist > 30 || hclen > 19) {
+            throw new Error('DEFLATE Huffman 表头越界');
+          }
           const clLens: number[] = new Array<number>(19).fill(0);
           for (let i = 0; i < hclen; i++) {
             clLens[clOrder[i]] = readBits(3);
@@ -321,13 +360,13 @@ export class FormatConverter {
             } else if (sym === 16) {
               const prev = allLens.length > 0 ? allLens[allLens.length - 1] : 0;
               const rep = 3 + readBits(2);
-              for (let r = 0; r < rep; r++) allLens.push(prev);
+              for (let r = 0; r < rep && allLens.length < hlit + hdist; r++) allLens.push(prev);
             } else if (sym === 17) {
               const rep = 3 + readBits(3);
-              for (let r = 0; r < rep; r++) allLens.push(0);
+              for (let r = 0; r < rep && allLens.length < hlit + hdist; r++) allLens.push(0);
             } else {
               const rep = 11 + readBits(7);
-              for (let r = 0; r < rep; r++) allLens.push(0);
+              for (let r = 0; r < rep && allLens.length < hlit + hdist; r++) allLens.push(0);
             }
           }
           litTable = buildHuff(allLens.slice(0, hlit));
@@ -337,17 +376,25 @@ export class FormatConverter {
         while (true) {
           const sym = decodeSym(litTable);
           if (sym < 256) {
-            out.push(sym);
+            pushByte(sym);
           } else if (sym === 256) {
             break;
           } else {
             const lIdx = sym - 257;
+            if (lIdx < 0 || lIdx >= lenBase.length) {
+              throw new Error(`DEFLATE 长度码越界：${sym}`);
+            }
             const length = lenBase[lIdx] + (lenExtra[lIdx] > 0 ? readBits(lenExtra[lIdx]) : 0);
             const dIdx = decodeSym(distTable);
+            if (dIdx < 0 || dIdx >= distBase.length) {
+              throw new Error(`DEFLATE 距离码越界：${dIdx}`);
+            }
             const dist = distBase[dIdx] + (distExtra[dIdx] > 0 ? readBits(distExtra[dIdx]) : 0);
+            if (dist <= 0 || dist > out.length) {
+              throw new Error(`DEFLATE 距离越界：${dist}/${out.length}`);
+            }
             for (let k = 0; k < length; k++) {
-              const srcIdx = out.length - dist;
-              out.push(srcIdx >= 0 ? out[srcIdx] : 0);
+              pushByte(out[out.length - dist]);
             }
           }
         }
@@ -507,18 +554,22 @@ export class FormatConverter {
     ]);
   }
 
-  static exportToAnkiTsv(questions: QuestionItem[], title: string): Uint8Array {
+  static exportToAnkiTsv(questions: QuestionItem[], title: string, variantKey: string = 'withAnswersRed'): Uint8Array {
     Integrity.validateQuestions(questions);
-    const lines: string[] = ['#separator:tab', '#html:true', `#deck:${title || '知卷题库'}`];
+    const hideAns = variantKey === 'withoutAnswers';
+    const cleanDeck = (title || '知卷题库').replace(/[\t\r\n]+/g, ' ').trim() || '知卷题库';
+    const lines: string[] = ['#separator:tab', '#html:true', `#deck:${cleanDeck}`];
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
       const opts = q.options
-        .map((o: QuestionOption, idx: number): string => `${String.fromCharCode(65 + idx)}. ${Integrity.htmlToPlainText(o.html)}`)
+        .map((o: QuestionOption, idx: number): string => `${String.fromCharCode(65 + idx)}. ${Integrity.escapeHtml(Integrity.htmlToPlainText(o.html))}`)
         .join('<br>');
-      const front = `[${q.questionType}] ${Integrity.htmlToPlainText(q.subjectHtml)}${opts ? '<br><br>' + opts : ''}`
-        .replace(/\t|\r|\n/g, ' ');
-      const back = `<b>答案：</b>${Integrity.htmlToPlainText(q.answer)}${q.analysisHtml ? '<br><b>解析：</b>' + Integrity.htmlToPlainText(q.analysisHtml) : ''}`
-        .replace(/\t|\r|\n/g, ' ');
+      const front = `[${Integrity.escapeHtml(q.questionType)}] ${Integrity.escapeHtml(Integrity.htmlToPlainText(q.subjectHtml))}${opts ? '<br><br>' + opts : ''}`
+        .replace(/[\t\r\n]+/g, ' ');
+      const back = hideAns
+        ? '<b>答案：</b>（无答案自测模式已隐藏）'
+        : `<b>答案：</b>${Integrity.escapeHtml(Integrity.htmlToPlainText(q.answer))}${q.analysisHtml ? '<br><b>解析：</b>' + Integrity.escapeHtml(Integrity.htmlToPlainText(q.analysisHtml)) : ''}`
+            .replace(/[\t\r\n]+/g, ' ');
       const tag = (q.chapterName || '默认章节').replace(/\s+/g, '_');
       lines.push(`${front}\t${back}\t${tag}`);
     }
@@ -588,10 +639,10 @@ export class FormatConverter {
     const paras = docXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
     const lines: string[] = [];
     for (let i = 0; i < paras.length; i++) {
-      const runs = paras[i].match(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g) || [];
+      const runs = paras[i].match(/<w:t(?:\s[^/>]*)?>([\s\S]*?)<\/w:t>/g) || [];
       let line = '';
       for (let r = 0; r < runs.length; r++) {
-        line += FormatConverter.unescapeXml(runs[r].replace(/^<w:t\b[^>]*>|<\/w:t>$/g, ''));
+        line += FormatConverter.unescapeXml(runs[r].replace(/^<w:t(?:\s[^/>]*)?>|<\/w:t>$/g, ''));
       }
       if (line.trim().length > 0) {
         lines.push(line.trim());
@@ -607,10 +658,10 @@ export class FormatConverter {
       const sstXml = Integrity.bytesToUtf8(sstBytes);
       const siBlocks = sstXml.match(/<si\b[\s\S]*?<\/si>/g) || [];
       for (let i = 0; i < siBlocks.length; i++) {
-        const ts = siBlocks[i].match(/<t\b[^>]*>([\s\S]*?)<\/t>/g) || [];
+        const ts = siBlocks[i].match(/<t(?:\s[^/>]*)?>([\s\S]*?)<\/t>/g) || [];
         let val = '';
         for (let k = 0; k < ts.length; k++) {
-          val += FormatConverter.unescapeXml(ts[k].replace(/^<t\b[^>]*>|<\/t>$/g, ''));
+          val += FormatConverter.unescapeXml(ts[k].replace(/^<t(?:\s[^/>]*)?>|<\/t>$/g, ''));
         }
         sst.push(val);
       }
@@ -647,9 +698,9 @@ export class FormatConverter {
         const cellType = tAttr ? tAttr[1] : '';
         let cellText = '';
         if (cellType === 'inlineStr') {
-          const ts = cm.match(/<t\b[^>]*>([\s\S]*?)<\/t>/g) || [];
+          const ts = cm.match(/<t(?:\s[^/>]*)?>([\s\S]*?)<\/t>/g) || [];
           for (let ti = 0; ti < ts.length; ti++) {
-            cellText += FormatConverter.unescapeXml(ts[ti].replace(/^<t\b[^>]*>|<\/t>$/g, ''));
+            cellText += FormatConverter.unescapeXml(ts[ti].replace(/^<t(?:\s[^/>]*)?>|<\/t>$/g, ''));
           }
         } else {
           const vm = cm.match(/<v>([\s\S]*?)<\/v>/);
