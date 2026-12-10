@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 import zipfile
 from collections import Counter, defaultdict
@@ -48,10 +49,10 @@ from ..core.models import Option, Question
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     "builtin_local": {
-        "label": "内置离线 AI（Qwen2.5 / Qwen3 · 免 Key 自动调度）",
+        "label": "内置离线 AI（Qwen3 / Qwen2.5-VL · 免 Key 自动调度）",
         "provider": "openai",
         "base_url": "http://127.0.0.1:11435/v1",
-        "model": "qwen25_1.5b",
+        "model": "qwen3_1.7b",
     },
     "qwen_api": {
         "label": "阿里云百炼 · 通义千问 (qwen-vl-max)",
@@ -586,9 +587,15 @@ def _repair_llm_json_string(raw: str) -> str:
                 out.append(raw[i : i + 6])
                 i += 6
                 continue
-            # 区分真实转义 (\n \r \t) 与以 n/r/t/f/b 开头的 LaTeX 命令 (\neq, \rightarrow, \times, \text, \frac, \beta)
-            after_nxt = raw[i + 2] if (i + 2 < n) else ""
-            if nxt in ("n", "r", "t") and not after_nxt.isalpha():
+            # 区分真实 JSON 转义 (\n \r \t) 与以 n/r/t 开头的 LaTeX 命令 (\neq, \rightarrow, \times, \text, \theta 等)
+            rest_slice = raw[i : min(n, i + 18)]
+            is_nrt_latex = nxt in ("n", "r", "t") and bool(
+                re.match(
+                    r"^\\(?:neq|ne|nabla|nu|natural|nless|ngtr|rightarrow|Rightarrow|rho|rfloor|rceil|times|text|to|theta|tau|tan|top|triangle)(?![A-Za-z])",
+                    rest_slice,
+                )
+            )
+            if nxt in ("n", "r", "t") and not is_nrt_latex:
                 out.append("\\" + nxt)
                 i += 2
                 continue
@@ -692,15 +699,21 @@ def prettify_math_text(text: str) -> str:
         s = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", _fmt_frac, s)
     s = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", s)
     s = re.sub(r"\\lim_\{([^{}]+)\}", r"lim(\1)", s)
+    s = re.sub(r"\\(?:left|right)(?![A-Za-z])", "", s)
     for src, dst in _LATEX_REPLACEMENTS:
-        s = s.replace(src, dst)
-    s = s.replace(r"\log", "log").replace(r"\lg", "lg").replace(r"\ln", "ln")
-    s = s.replace(r"\sin", "sin").replace(r"\cos", "cos").replace(r"\tan", "tan")
-    s = re.sub(r"_(?:\{([0-9]+)\}|([0-9]))(?![0-9])", lambda m: (m.group(1) or m.group(2)).translate(_SUBSCRIPT_MAP), s)
+        s = re.sub(rf"{re.escape(src)}(?![A-Za-z])", dst, s)
+    for fn_name in ("log", "lg", "ln", "sin", "cos", "tan"):
+        s = re.sub(rf"\\{fn_name}(?![A-Za-z])", fn_name, s)
+    s = re.sub(
+        r"(?<![A-Za-z0-9_])([A-Za-z])_(?:\{([0-9]+)\}|([0-9]))(?![0-9A-Za-z])",
+        lambda m: m.group(1) + (m.group(2) or m.group(3)).translate(_SUBSCRIPT_MAP),
+        s,
+    )
     s = re.sub(r"_\{([^{}]+)\}", r"_\1", s)
     s = re.sub(r"\^\{([^{}]+)\}", r"^(\1)", s)
-    s = s.replace("<->", "↔").replace(">=", "≥").replace("<=", "≤")
-    s = re.sub(r"(?<![<=\-])->(?![>])", "→", s)
+    s = s.replace("<->", "↔")
+    s = re.sub(r"(?<![<>=!])>=", "≥", s)
+    s = re.sub(r"(?<![<>=!])<=", "≤", s)
     return s
 
 
@@ -2120,9 +2133,14 @@ def ai_classify_and_fuse(
         for n in processed_notes
     ) or "（暂无导入外部课堂笔记，请根据题目内容自身知识体系按核心考点归纳分类）"
 
-    # 2. 构建统一考点大纲
+    # 2. 构建统一考点大纲（对全题库按步长分层抽样，避免前 30 题偏置）
     _report(38, "正在综合课堂笔记与题库结构生成考点知识大纲…")
-    sample_qs = "\n".join(_question_brief(q) for q in items[:30])
+    if len(items) <= 36:
+        sample_items = items
+    else:
+        step = len(items) / 36.0
+        sample_items = [items[min(len(items) - 1, int(i * step))] for i in range(36)]
+    sample_qs = "\n".join(_question_brief(q) for q in sample_items)
     extra_hint = f"\n用户附加要求：{profile.custom_prompt}" if profile.custom_prompt else ""
     outline_prompt = (
         f"你是一位擅长考前复习整理的名师，请结合【课堂笔记摘要】与【题库抽样】，设计一套清晰、互相不重叠的考试【考点知识大纲】（建议 4~14 个考点）。{extra_hint}\n"
@@ -2159,6 +2177,9 @@ def ai_classify_and_fuse(
             seen_names.add(t.name)
             topics.append(t)
 
+    if not topics:
+        raise RuntimeError("模型未能生成有效考点大纲结构，请重试或切换其他模型")
+
     topic_names = [t.name for t in topics]
     topic_by_name = {t.name: t for t in topics}
 
@@ -2178,8 +2199,8 @@ def ai_classify_and_fuse(
             '请严格只输出 JSON：{"assignments": {"题目ID": "候选考点名称"}}\n\n'
             f"【待分类题目】\n{q_lines}"
         )
-        cls_raw = client.chat(cls_prompt, timeout=120.0)
         try:
+            cls_raw = client.chat(cls_prompt, timeout=120.0)
             cls_obj = _extract_json_from_llm(cls_raw)
             assigns = cls_obj.get("assignments") if isinstance(cls_obj, dict) else {}
             if isinstance(assigns, dict):
@@ -2337,7 +2358,7 @@ def _is_sane_variant(stem: str, corr: str, dists: list[str], ana: str) -> bool:
     # 2b. 校验解析中显式写出的简单乘法与 10^(dB/10) 幂换算是否正确
     for m_pow in re.finditer(r"10\^\(?(\d+)\s*/\s*10\)?\s*=\s*(\d+)", ana):
         exp_num, val_num = int(m_pow.group(1)), int(m_pow.group(2))
-        if exp_num % 10 == 0 and (10 ** (exp_num // 10)) != val_num:
+        if exp_num % 10 == 0 and 0 <= exp_num <= 120 and (10 ** (exp_num // 10)) != val_num:
             return False
     for m_mul in re.finditer(r"(?<![.\d])(\d+(?:\.\d+)?)\s*[×*]\s*(\d+(?:\.\d+)?)\s*=\s*(\d+(?:\.\d+)?)(?![.\d])", ana):
         a_v, b_v, c_v = float(m_mul.group(1)), float(m_mul.group(2)), float(m_mul.group(3))
@@ -2394,8 +2415,13 @@ def generate_practice_variants_with_ai(
     for attempt in range(2):
         if len(out) >= n_want:
             break
-        raw = client.chat(prompt, timeout=90.0, json_mode=True)
-        obj = _extract_json_from_llm(raw)
+        try:
+            raw = client.chat(prompt, timeout=90.0, json_mode=True)
+            obj = _extract_json_from_llm(raw)
+        except Exception:
+            if attempt == 1 and not out:
+                raise RuntimeError("AI 未生成有效的变式练习题 JSON，请重试")
+            continue
         if isinstance(obj, dict):
             raw_list = obj.get("variants") or obj.get("questions") or obj.get("items") or ([obj] if (obj.get("stem") or obj.get("question")) else [])
         elif isinstance(obj, list):
@@ -2442,7 +2468,7 @@ def generate_practice_variants_with_ai(
                 chosen_dists = dists[: total_slots - 1]
                 ordered = chosen_dists[:pos] + [corr] + chosen_dists[pos:]
                 ans_raw = chr(ord("A") + pos)
-                opts = [Option(is_true=(i == pos), html=txt) for i, txt in enumerate(ordered)]
+                opts = [Option(is_true=(i == pos), html=html_lib.escape(txt)) for i, txt in enumerate(ordered)]
             else:
                 # 兼容旧式 options + answer 返回结构
                 raw_opts = item.get("options") or []
@@ -2452,7 +2478,7 @@ def generate_practice_variants_with_ai(
                 for idx_o, otxt in enumerate(raw_opts[:6]):
                     clean_o = _simplify_trivial_mul(prettify_math_text(re.sub(r"^\s*[A-H][.、．)\）:：]\s*", "", str(otxt)).strip()))
                     if clean_o:
-                        opts.append(Option(is_true=(chr(ord("A") + idx_o) in ans_letters), html=clean_o))
+                        opts.append(Option(is_true=(chr(ord("A") + idx_o) in ans_letters), html=html_lib.escape(clean_o)))
                 if opts and not any(o.is_true for o in opts):
                     opts[0].is_true = True
                     ans_raw = "A"
@@ -3213,7 +3239,8 @@ def export_knowledge_to_xlsx(workspace: KnowledgeWorkspace, xlsx_path: str | Pat
                 if not ans_cell and opts:
                     ans_cell = "".join(chr(65 + i) for i, o in enumerate(opts) if o.is_true)
                 ana_cell = html_to_plain_text(q.analysis_html)
-            q_rows.append([tp.name, tp.importance, str(global_idx), q.question_type, html_to_plain_text(q.subject_html), *opt_cells, ans_cell or html_to_plain_text(q.answer), ana_cell])
+            final_ans = "" if variant == "withoutAnswers" else (ans_cell or html_to_plain_text(q.answer))
+            q_rows.append([tp.name, tp.importance, str(global_idx), q.question_type, html_to_plain_text(q.subject_html), *opt_cells, final_ans, ana_cell])
 
     s1_xml = _xlsx_sheet_xml(summary_rows, [10, 24, 12, 10, 52, 36])
     s2_xml = _xlsx_sheet_xml(q_rows, [22, 12, 8, 12, 46, 20, 20, 20, 20, 16, 16, 14, 34])
@@ -3263,7 +3290,7 @@ def export_knowledge_to_xlsx(workspace: KnowledgeWorkspace, xlsx_path: str | Pat
         zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
         zf.writestr("_rels/.rels", root_rels.encode("utf-8"))
         zf.writestr("xl/workbook.xml", wb_xml.encode("utf-8"))
-        zf.writestr("xl/_rels/workbook.rels", wb_rels.encode("utf-8"))
+        zf.writestr("xl/_rels/workbook.xml.rels", wb_rels.encode("utf-8"))
         zf.writestr("xl/styles.xml", styles_xml.encode("utf-8"))
         zf.writestr("xl/worksheets/sheet1.xml", s1_xml.encode("utf-8"))
         zf.writestr("xl/worksheets/sheet2.xml", s2_xml.encode("utf-8"))
@@ -3457,7 +3484,7 @@ def export_knowledge_to_anki_tsv(workspace: KnowledgeWorkspace, tsv_path: str | 
             if not q:
                 continue
             stem = html_to_plain_text(q.subject_html)
-            opts = "<br>".join(f"{chr(65 + i)}. {html_to_plain_text(o.html)}" for i, o in enumerate(q.options)) if q.options else ""
+            opts = "<br>".join(f"{chr(65 + i)}. {html_lib.escape(html_to_plain_text(o.html))}" for i, o in enumerate(q.options)) if q.options else ""
             front = f"<b>[{html_lib.escape(tp.name)} · {html_lib.escape(q.question_type)}]</b><br>{html_lib.escape(stem)}" + (f"<br><br>{opts}" if opts else "")
             ans = html_to_plain_text(q.answer)
             ana = html_to_plain_text(q.analysis_html)
@@ -3578,30 +3605,28 @@ def export_knowledge_bundle(
                 arc = f"{idx:02d}_{safe_archive_segment(tp.name)}.pdf"
                 zf.writestr(arc, pdf_b)
                 manifest["topics"].append({"name": tp.name, "path": arc, "questionCount": len(sub_ws.questions), "sha256": sha256_bytes(pdf_b)})
-            tmp_docx = export_knowledge_to_docx(
-                clean_ws,
-                out_dir / f".tmp_{tmp_tag}.docx",
-                variant=variant,
-                layout_mode=layout,
-                include_notes=include_notes,
-                include_questions=include_questions,
-            )
-            zf.write(str(tmp_docx), "考点融合讲义.docx")
-            tmp_docx.unlink(missing_ok=True)
-            tmp_html = export_knowledge_to_interactive_html(
-                clean_ws,
-                out_dir / f".tmp_{tmp_tag}.html",
-                include_notes=include_notes,
-                include_note_images=include_note_images,
-            )
-            zf.write(str(tmp_html), "离线交互刷题讲义.html")
-            tmp_html.unlink(missing_ok=True)
-            md_txt = export_knowledge_to_markdown(clean_ws, out_dir / f".tmp_{tmp_tag}.md", variant=variant)
-            zf.write(str(md_txt), "考点融合复习讲义.md")
-            md_txt.unlink(missing_ok=True)
-            tsv_tmp = export_knowledge_to_anki_tsv(clean_ws, out_dir / f".tmp_{tmp_tag}.tsv")
-            zf.write(str(tsv_tmp), "分考点Anki记忆卡.tsv")
-            tsv_tmp.unlink(missing_ok=True)
+            with tempfile.TemporaryDirectory(prefix="cctr_zip_") as tmp_sub:
+                tmp_dir_p = Path(tmp_sub)
+                tmp_docx = export_knowledge_to_docx(
+                    clean_ws,
+                    tmp_dir_p / f"{stem}.docx",
+                    variant=variant,
+                    layout_mode=layout,
+                    include_notes=include_notes,
+                    include_questions=include_questions,
+                )
+                zf.write(str(tmp_docx), "考点融合讲义.docx")
+                tmp_html = export_knowledge_to_interactive_html(
+                    clean_ws,
+                    tmp_dir_p / f"{stem}.html",
+                    include_notes=include_notes,
+                    include_note_images=include_note_images,
+                )
+                zf.write(str(tmp_html), "离线交互刷题讲义.html")
+                md_txt = export_knowledge_to_markdown(clean_ws, tmp_dir_p / f"{stem}.md", variant=variant)
+                zf.write(str(md_txt), "考点融合复习讲义.md")
+                tsv_tmp = export_knowledge_to_anki_tsv(clean_ws, tmp_dir_p / f"{stem}.tsv")
+                zf.write(str(tsv_tmp), "分考点Anki记忆卡.tsv")
             zf.writestr("知识图谱.json", json.dumps(clean_ws.to_dict(), ensure_ascii=False, indent=2).encode("utf-8"))
             zf.writestr("导出清单.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
         created.append(zp)

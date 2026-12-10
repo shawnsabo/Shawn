@@ -374,7 +374,7 @@ object AiKnowledgeEngine {
         val shinglesList = questions.map { q ->
             val norm = FormatConverter.htmlToPlainText(q.subjectHtml)
                 .replace(Regex("""^(?:第?\s*\d+\s*[题.、)）]|\[\s*[^]]+\s*])\s*"""), "")
-                .replace(Regex("""[\s，。？！、；：""''（）(),.? triangles]+"""), "")
+                .replace(Regex("""[\s，。？！、；：""''（）(),.?]+"""), "")
                 .lowercase()
             val sh = HashSet<String>()
             if (norm.length >= 3) {
@@ -1822,7 +1822,7 @@ function render(){let tot=0,right=0,done=0;document.getElementById('main').inner
             put("[Content_Types].xml", contentTypes)
             put("_rels/.rels", rootRels)
             put("xl/workbook.xml", workbookXml)
-            put("xl/_rels/workbook.rels", wbRels)
+            put("xl/_rels/workbook.xml.rels", wbRels)
             put("xl/styles.xml", stylesXml)
             put("xl/worksheets/sheet1.xml", buildSheetRowsXml(sheet1Rows))
             put("xl/worksheets/sheet2.xml", buildSheetRowsXml(sheet2Rows))

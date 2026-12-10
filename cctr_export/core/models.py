@@ -28,14 +28,20 @@ class Practice:
         raw_qcount = _v(d, "questioncount", "questionCount", "question_count", "studentpractisequestioncount")
         qcount: Optional[int] = int(raw_qcount) if raw_qcount.isdigit() else None
 
+        raw_id = _v(d, "id", "ID") or "0"
+        try:
+            parsed_id = int(raw_id)
+        except ValueError:
+            parsed_id = 0
+
         return cls(
-            id=int(_v(d, "id", "ID") or "0"),
+            id=parsed_id,
             courseid=_v(d, "courseid", "courseId", "course_id") or "0",
             practise_id=_v(d, "practiseid", "practiseId", "practise_id"),
             teacher_id=_v(d, "teacherid", "teacherId", "teacher_id"),
             lesson_name=_v(d, "lessonname", "lessonName", "lesson_name"),
             practice_name=_v(d, "practicename", "practiceName", "practice_name"),
-            teacher_name=_v(d, "teachernumber", "teacherNumber", "teacher_number"),
+            teacher_name=_v(d, "teacher_name", "teacherName", "teachernumber", "teacherNumber", "teacher_number"),
             finish_time=_v(d, "finishtime", "finishTime", "finish_time"),
             question_count=qcount,
         )

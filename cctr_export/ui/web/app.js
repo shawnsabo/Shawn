@@ -441,6 +441,12 @@ function submitExport() {
   if (!chosen.length) return showToast('请先选择练习');
   const chVal = qs('chapterSel').value;
   const qtVal = qs('qtypeSel').value;
+  const btn = qs('exportBtn');
+  if (btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '正在提交任务…';
+  }
   Store.bridge.submitExport(JSON.stringify({
     format: Store.exportFmt,
     variant: Store.exportVariant,
@@ -450,6 +456,7 @@ function submitExport() {
     chapters: chVal ? [JSON.parse(chVal)] : [],
     questionTypes: qtVal ? [JSON.parse(qtVal)] : [],
   }), resStr => {
+    if (btn) { btn.disabled = false; btn.textContent = '开始生成选中文件 →'; }
     const res = JSON.parse(resStr);
     if (!res.ok) return showToast(res.error || '提交失败');
     Store.activeTaskId = res.taskId;
@@ -912,13 +919,21 @@ function renderTopicInspector() {
     const q = qById[qid];
     if (!q) return '';
     const exp = Store.aiExplanations[qid];
+    const turns = (exp && Array.isArray(exp.history) ? exp.history : []).filter(m => m && m.content);
+    const turnsHtml = turns.length > 0
+      ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">${turns.map(m => m.role === 'user'
+          ? `<div style="align-self:flex-end;background:var(--well);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;">我：${escapeHtml(m.content)}</div>`
+          : `<div class="md-rich" style="font-size:12px;color:var(--ink-2);padding-left:6px;border-left:2px solid var(--jade-line);">${renderMarkdownLite(m.content)}</div>`
+        ).join('')}</div>`
+      : '';
     const expHtml = exp ? `
       <div class="ai-explain-box">
+        ${turnsHtml}
         ${exp.loading ? '<div class="mono" style="color:var(--ink-2);">✨ AI 助教正在结合考点笔记整理大白话精讲…</div>' : `
           <div style="font-size:11px;font-weight:700;color:var(--btn-bg);margin-bottom:4px;">✨ AI 助教精讲</div>
           <div class="ai-explain-body md-rich">${renderMarkdownLite(exp.text || '')}</div>
           <div class="ai-followup-row">
-            <input class="input" data-followup-qid="${escapeHtml(qid)}" placeholder="还有哪里没听懂？直接追问，例如：再用生活例子解释一下…" style="height:30px;font-size:12px;">
+            <input class="input" data-followup-qid="${escapeHtml(qid)}" placeholder="还有哪里没听懂？直接追问，按回车或点右侧追问…" style="height:30px;font-size:12px;">
             <button type="button" class="btn btn-carbon" style="height:30px;padding:0 12px;font-size:11.5px;" data-action="followup-question" data-qid="${escapeHtml(qid)}">追问</button>
           </div>
         `}
@@ -1200,7 +1215,11 @@ function bindGlobalUIEvents() {
       case 'open-task-dir': Store.bridge && Store.bridge.openTaskDir(Number(actEl.dataset.tid)); break;
       case 'send-task-ai': sendTaskToAiPlugin(Number(actEl.dataset.tid)); break;
       case 'retry-task': Store.bridge && Store.bridge.runTask(Number(actEl.dataset.tid)); break;
-      case 'delete-task': Store.bridge && Store.bridge.deleteTask(Number(actEl.dataset.tid)); break;
+      case 'delete-task':
+        if (window.confirm('确定删除这条归档记录吗？（磁盘上的本地文件保留，如需彻底清理请打开所在目录手动删除）')) {
+          Store.bridge && Store.bridge.deleteTask(Number(actEl.dataset.tid));
+        }
+        break;
       case 'copy-logs': {
         const txt = Store.logs.map(l => `[${(l.create_time || '').slice(11, 19)}] #${l.task_id} [${l.level}] ${l.message}`).join('\n');
         navigator.clipboard.writeText(txt).then(() => showToast('已复制诊断日志'));
@@ -1217,7 +1236,13 @@ function bindGlobalUIEvents() {
         });
         break;
       case 'clear-ai-ws':
-        Store.bridge && Store.bridge.clearAiWorkspace('all', () => showToast('已清空当前 AI 工坊工作区'));
+        if (window.confirm('确定清空当前 AI 工坊中的所有题库、笔记和考点整理进度吗？')) {
+          Store.aiExplanations = {};
+          Store.aiExportFiles = [];
+          if (qs('aiExportResults')) qs('aiExportResults').innerHTML = '';
+          if (qs('aiCopyResultBar')) qs('aiCopyResultBar').style.display = 'none';
+          Store.bridge && Store.bridge.clearAiWorkspace('all', () => showToast('已清空当前 AI 工坊工作区'));
+        }
         break;
       case 'load-latest-snapshot': {
         const snaps = Store.tasks.filter(t => t.status === 'success' && t.has_snapshot);
@@ -1268,7 +1293,9 @@ function bindGlobalUIEvents() {
       }
       case 'remove-note': {
         const n = (Store.aiWorkspace.notes || [])[Number(actEl.dataset.idx)];
-        if (n && Store.bridge) Store.bridge.removeAiNote(n.id);
+        if (n && Store.bridge && window.confirm(`确定移除课堂笔记「${n.title || '该条笔记'}」吗？`)) {
+          Store.bridge.removeAiNote(n.id);
+        }
         break;
       }
       case 'copy-ai-prompt':
@@ -1356,13 +1383,14 @@ function bindGlobalUIEvents() {
       }
       case 'followup-question': {
         const qid = actEl.dataset.qid || '';
-        const inp = document.querySelector(`[data-followup-qid="${qid}"]`);
+        const escQid = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(qid) : qid.replace(/["\\]/g, '\\$&');
+        const inp = document.querySelector(`[data-followup-qid="${escQid}"]`);
         const followUp = inp ? inp.value.trim() : '';
         if (!followUp) return showToast('请先输入你想追问的问题');
         const prev = Store.aiExplanations[qid] || { text: '', history: [] };
         const hist = [...(prev.history || [])];
         if (prev.text) hist.push({ role: 'assistant', content: prev.text });
-        Store.aiExplanations[qid] = { loading: true, text: prev.text, history: [...hist, { role: 'user', content: followUp }] };
+        Store.aiExplanations[qid] = { loading: true, text: prev.text || '', prevText: prev.text || '', prevHistory: [...(prev.history || [])], history: [...hist, { role: 'user', content: followUp }] };
         renderTopicInspector();
         Store.bridge && Store.bridge.explainAiQuestion && Store.bridge.explainAiQuestion(JSON.stringify({
           qid,
@@ -1392,7 +1420,7 @@ function bindGlobalUIEvents() {
         const ag = Store.aiCliAgents[Number(actEl.dataset.idx)];
         if (!ag) break;
         if (ag.kind === 'gui') {
-          qs('[data-action="prepare-workbuddy"]').click();
+          document.querySelector('[data-action="prepare-workbuddy"]')?.click();
         } else {
           if (qs('aiPresetSel')) qs('aiPresetSel').value = 'workbuddy_cli';
           qs('aiBaseUrl').value = ag.cmd;
@@ -1457,14 +1485,26 @@ function bindGlobalUIEvents() {
         const topics = Store.aiWorkspace.topics || [];
         if (topics.length < 2) return showToast('至少需要 2 个考点才可合并');
         const cur = topics[Store.activeAiTopicIdx];
-        const targetIdx = Store.activeAiTopicIdx === 0 ? 1 : 0;
+        const choices = topics
+          .map((t, i) => ({ t, i }))
+          .filter(x => x.i !== Store.activeAiTopicIdx);
+        const choiceLines = choices.map(x => `${x.i + 1}. ${x.t.name}`).join('\n');
+        const rawInput = window.prompt(
+          `将当前考点「${cur.name}」合并到哪个目标考点？请输入目标编号：\n${choiceLines}`,
+          String(choices[0].i + 1)
+        );
+        if (rawInput === null) break;
+        const parsedIdx = Number(String(rawInput).trim()) - 1;
+        const targetIdx = choices.some(x => x.i === parsedIdx) ? parsedIdx : -1;
+        if (targetIdx < 0) return showToast('输入的目标考点编号无效，已取消合并');
         const target = topics[targetIdx];
         target.question_ids = Array.from(new Set([...(target.question_ids || []), ...(cur.question_ids || [])]));
         target.note_ids = Array.from(new Set([...(target.note_ids || []), ...(cur.note_ids || [])]));
         target.formulas = Array.from(new Set([...(target.formulas || []), ...(cur.formulas || [])]));
         if (cur.summary_md) target.summary_md = [target.summary_md, cur.summary_md].filter(Boolean).join('\n\n');
-        topics.splice(Store.activeAiTopicIdx, 1);
-        Store.activeAiTopicIdx = Math.min(targetIdx, topics.length - 1);
+        const removedIdx = Store.activeAiTopicIdx;
+        topics.splice(removedIdx, 1);
+        Store.activeAiTopicIdx = targetIdx > removedIdx ? targetIdx - 1 : targetIdx;
         Store.aiEditMode = false;
         syncTopicsToPython();
         renderAiWorkspace();
@@ -1566,7 +1606,20 @@ function bindGlobalUIEvents() {
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { toggleDrawer(false); closeKernelModal(); }
-    if (e.key === 'Enter' && Store.view === 'workspace' && Store.step === 0 && qs('srcPaneCctr').style.display !== 'none') submitLogin();
+    if (e.key === 'Enter') {
+      const fInp = e.target && e.target.closest ? e.target.closest('input[data-followup-qid]') : null;
+      if (fInp) {
+        e.preventDefault();
+        const fq = fInp.dataset.followupQid || '';
+        const escQ = (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(fq) : fq.replace(/["\\]/g, '\\$&');
+        document.querySelector(`[data-action="followup-question"][data-qid="${escQ}"]`)?.click();
+        return;
+      }
+      const inCctrForm = e.target && e.target.closest ? e.target.closest('#srcPaneCctr input') : null;
+      if (inCctrForm && Store.view === 'workspace' && Store.step === 0 && qs('srcPaneCctr').style.display !== 'none') {
+        submitLogin();
+      }
+    }
   });
 }
 
@@ -1632,9 +1685,11 @@ function initBridge() {
       btn.textContent = '连接并载入题库';
       const res = JSON.parse(raw);
       if (!res.ok) {
-        qs('loginErr').textContent = res.error || '登录失败';
+        const msg = res.error || '登录失败';
+        qs('loginErr').textContent = msg;
         qs('loginErr').classList.add('show');
-        if ((res.error || '').includes('验证码')) refreshCaptcha();
+        if (Store.step !== 0 || Store.view !== 'workspace') showToast(`刷新课程失败：${msg}`);
+        refreshCaptcha();
         return;
       }
       if (Array.isArray(res.savedAccounts)) {
@@ -1680,7 +1735,7 @@ function initBridge() {
 
     b.filtersReady.connect(raw => {
       const res = JSON.parse(raw);
-      if (res.practiceId && Store.pendingFilterPracticeId && res.practiceId !== Store.pendingFilterPracticeId) return;
+      if (Store.pendingFilterPracticeId && res.practiceId !== Store.pendingFilterPracticeId) return;
       const cSel = qs('chapterSel');
       const qSel = qs('qtypeSel');
       cSel.innerHTML = '<option value="">全部章节</option>';
@@ -1807,9 +1862,17 @@ function initBridge() {
       b.aiExplainDone.connect(raw => {
         const res = JSON.parse(raw);
         const qid = res.qid;
-        if (!qid) return;
+        if (!qid) {
+          if (!res.ok && res.error) showToast(res.error);
+          return;
+        }
         if (!res.ok) {
-          delete Store.aiExplanations[qid];
+          const prev = Store.aiExplanations[qid];
+          if (prev && prev.prevText) {
+            Store.aiExplanations[qid] = { loading: false, text: prev.prevText, history: prev.prevHistory || [] };
+          } else {
+            delete Store.aiExplanations[qid];
+          }
           renderTopicInspector();
           return showToast(res.error || '讲解失败');
         }

@@ -254,6 +254,12 @@ object Integrity {
         return CHOICE_RE.containsMatchIn(questionType.orEmpty())
     }
 
+    fun isAllowedImageUrl(rawUrl: String): Boolean {
+        var s = rawUrl.trim()
+        if (s.startsWith("//")) s = "https:$s"
+        return IMG_DATA_RE.containsMatchIn(s) || IMG_HTTPS_RE.containsMatchIn(s)
+    }
+
     fun sniffImageMime(bytes: ByteArray): String? {
         if (bytes.size < 8) return null
         if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) {

@@ -349,20 +349,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
-        localBanks.clear()
+        // 仅退出融智云考登录态，保留用户辛苦抓取/导入的本地题库条目
+        val retainedLocal = _state.value.practices.filter { it.courseId == "__local_bank__" }
+        val retainedIds = _state.value.selectedPracticeIds.filter { id -> retainedLocal.any { it.id == id } }.toSet()
         _state.update {
             it.copy(
-                wizardStep = 1,
+                wizardStep = if (retainedLocal.isNotEmpty()) 2 else 1,
                 password = "",
                 captchaCode = "",
-                practices = emptyList(),
+                practices = retainedLocal,
                 practiceSearch = "",
-                selectedPracticeIds = emptySet(),
+                selectedPracticeIds = retainedIds,
                 chapters = emptyList(),
                 questionTypes = emptyList(),
                 selectedChapterIds = emptySet(),
                 selectedTypeIds = emptySet(),
-                capturedCount = 0,
+                capturedCount = retainedLocal.size,
                 exportResult = null,
                 exportError = null,
                 exportProgress = null,
@@ -707,6 +709,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun ensureUniqueQuestionIds(existing: List<QuestionItem>, incoming: List<QuestionItem>, nsPrefix: String): List<QuestionItem> {
+        val seen = existing.map { it.id }.toHashSet()
+        return incoming.map { q ->
+            if (seen.add(q.id)) {
+                q
+            } else {
+                var nid = "${nsPrefix}:${q.id}"
+                var seq = 2
+                while (!seen.add(nid)) {
+                    nid = "${nsPrefix}_${seq}:${q.id}"
+                    seq++
+                }
+                q.copy(id = nid)
+            }
+        }
+    }
+
     private suspend fun fetchSelectedPracticeQuestions(
         selected: List<PracticeItem>,
         filterChapters: List<ChapterItem> = emptyList(),
@@ -718,7 +737,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val totalPractices = selected.size.coerceAtLeast(1)
         val chNames = filterChapters.map { it.name }.toSet()
         val qtNames = filterTypes.map { it.name }.toSet()
-        coroutineScope {
+        val perPractice = coroutineScope {
             selected.map { p ->
                 async(Dispatchers.IO) {
                     sem.withPermit {
@@ -736,11 +755,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             0.02f + 0.25f * finishedCount / totalPractices,
                             force = finishedCount == totalPractices
                         )
-                        qs
+                        (p.practiseId.ifBlank { p.id.toString() }) to qs
                     }
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
         }
+        val merged = ArrayList<QuestionItem>()
+        for ((ns, qs) in perPractice) {
+            merged.addAll(ensureUniqueQuestionIds(merged, qs, ns))
+        }
+        merged
     }
 
     // ── v5.5 AI 备考工坊交互动作 ──────────────────────────────────────────────
@@ -804,7 +828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val ext = name.substringAfterLast('.', "").lowercase()
                         if (ext in setOf("xlsx", "tsv", "csv")) {
                             val (t, importedQs) = FormatConverter.importFromBytes(name, bytes)
-                            curQs = curQs + importedQs
+                            curQs = curQs + ensureUniqueQuestionIds(curQs, importedQs, ext)
                             if (t.isNotBlank()) curTitle = t
                         } else if (ext == "json") {
                             val txt = String(bytes, Charsets.UTF_8)
@@ -818,7 +842,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 continue
                             } else {
                                 val (t, importedQs) = FormatConverter.importFromBytes(name, bytes)
-                                curQs = curQs + importedQs
+                                curQs = curQs + ensureUniqueQuestionIds(curQs, importedQs, "json")
                                 if (t.isNotBlank()) curTitle = t
                             }
                         } else {
@@ -828,7 +852,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     ?.takeIf { it.second.size >= 2 }
                             } else null
                             if (maybeBank != null) {
-                                curQs = curQs + maybeBank.second
+                                curQs = curQs + ensureUniqueQuestionIds(curQs, maybeBank.second, ext)
                                 if (maybeBank.first.isNotBlank()) curTitle = maybeBank.first
                             } else {
                                 val note = AiKnowledgeEngine.importNoteFromBytes(name, bytes) { pdfBytes ->

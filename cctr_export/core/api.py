@@ -40,19 +40,35 @@ class CCTRClient:
             raise RuntimeError(f"验证码接口未返回有效图片（HTTP {r.status_code}）: {snippet}")
         return r.content
 
-    # ── 登录 ──────────────────────────────────────
-    def login(self, captcha: str = "") -> None:
+    def _post_json(self, url: str, *, data: str, default_err: str) -> dict:
         r = self._client.post(
-            f"{BASE}?act=login&op=getschoolData",
-            data=_encode_params([("number", self.school_id)]),
+            url,
+            data=data,
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
+        r.raise_for_status()
         d = r.json()
-        if d["code"] != 200:
-            raise RuntimeError(d["datas"].get("error", "getschoolData 失败"))
-        real_school_id = d["datas"]["ID"]
+        if not isinstance(d, dict):
+            raise RuntimeError(f"{default_err}：平台返回非 JSON 对象")
+        if d.get("code") != 200:
+            datas = d.get("datas")
+            err = datas.get("error") if isinstance(datas, dict) else None
+            raise RuntimeError(str(err or default_err))
+        return d
 
-        r = self._client.post(
+    # ── 登录 ──────────────────────────────────────
+    def login(self, captcha: str = "") -> None:
+        d = self._post_json(
+            f"{BASE}?act=login&op=getschoolData",
+            data=_encode_params([("number", self.school_id)]),
+            default_err="getschoolData 失败",
+        )
+        datas = d.get("datas")
+        if not isinstance(datas, dict) or not datas.get("ID"):
+            raise RuntimeError("未查询到学校 ID")
+        real_school_id = datas["ID"]
+
+        d = self._post_json(
             f"{BASE}?act=login",
             data=_encode_params([
                 ("username", self.username),
@@ -61,42 +77,41 @@ class CCTRClient:
                 ("client", "web"),
                 ("captcha", captcha),
             ]),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            default_err="登录失败",
         )
-        d = r.json()
-        if d["code"] != 200:
-            raise RuntimeError(d["datas"].get("error", "登录失败"))
-        self.key = d["datas"]["key"]
+        datas2 = d.get("datas")
+        if not isinstance(datas2, dict) or not datas2.get("key"):
+            raise RuntimeError("登录未返回有效会话令牌")
+        self.key = str(datas2["key"])
 
     # ── 练习列表 ──────────────────────────────────
     def get_practice_list(self) -> list[Practice]:
-        r = self._client.post(
+        d = self._post_json(
             f"{BASE}?act=studentpracticeapi&op=getPractiseCourseList",
             data=_encode_params([("key", self.key)]),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            default_err="获取练习列表失败",
         )
-        d = r.json()
-        if d["code"] != 200:
-            raise RuntimeError(d["datas"].get("error", "获取练习列表失败"))
-        return [Practice.from_dict(x) for x in d["datas"]]
+        datas = d.get("datas")
+        if not isinstance(datas, list):
+            raise RuntimeError("平台返回的练习列表格式不正确")
+        return [Practice.from_dict(x) for x in datas if isinstance(x, dict)]
 
     # ── 章节与题型 ────────────────────────────────
     def get_chapter_and_question_type(self, practice: Practice) -> tuple[list[ChapterType], list[QuestionType]]:
-        r = self._client.post(
+        d = self._post_json(
             f"{BASE}?act=studentpracticeapi&op=getChapterListAndQuestionTypeList",
             data=_encode_params([
                 ("key", self.key),
                 ("courseid", practice.courseid),
                 ("practiseid", practice.practise_id),
             ]),
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            default_err="获取章节题型失败",
         )
-        d = r.json()
-        if d["code"] != 200:
-            raise RuntimeError(d["datas"].get("error", "获取章节题型失败"))
-        datas = d["datas"]
-        chapters = [ChapterType.from_dict(x) for x in datas.get("chapterList", [])]
-        qtypes = [QuestionType.from_dict(x) for x in datas.get("questionTypeList", [])]
+        datas = d.get("datas") or {}
+        if not isinstance(datas, dict):
+            return [], []
+        chapters = [ChapterType.from_dict(x) for x in datas.get("chapterList", []) if isinstance(x, dict)]
+        qtypes = [QuestionType.from_dict(x) for x in datas.get("questionTypeList", []) if isinstance(x, dict)]
         return chapters, qtypes
 
     # ── 题目列表（全量分页 + 完整性核对） ──────────
@@ -136,8 +151,12 @@ class CCTRClient:
             first_raw, split, reported_count = self._fetch_question_page_raw(
                 practice, 1, page_count, chapters, question_types, pt, id_param=""
             )
-            if reported_count is not None and observed_reported_count is None:
-                observed_reported_count = reported_count
+            if reported_count is not None:
+                observed_reported_count = (
+                    reported_count
+                    if observed_reported_count is None
+                    else max(observed_reported_count, reported_count)
+                )
 
             # 平台对“未练习/已练习”任一状态均返回总题数 reported_count；若当前状态 list 与 split 均为空，说明该状态下本就无题
             if not first_raw and not split:
@@ -151,8 +170,7 @@ class CCTRClient:
                     expected_bucket_count = sum(split_counts)
                 if len(split) == 1 and expected_bucket_count and len(first_raw) < expected_bucket_count:
                     raise RuntimeError(f"平台未提供完整分页游标（{len(first_raw)}/{expected_bucket_count}），无法确认题目完整")
-            elif len(practice_types) == 1 and reported_count is not None and len(first_raw) < reported_count:
-                raise RuntimeError(f"平台未提供完整分页游标（{len(first_raw)}/{reported_count}），无法确认题目完整")
+            # 注意：单状态(pt=0/1)下平台 reported_count 为总题数（未练+已练），不能拿单桶数量直接与总题数比较；由 expected_bucket_count 校验分片完整性
 
             for idx, sid in enumerate(split[1:], start=2):
                 if not sid:
@@ -173,8 +191,6 @@ class CCTRClient:
 
             if expected_bucket_count is not None and len(bucket) != expected_bucket_count:
                 raise RuntimeError(f"分页题数不匹配：分片游标预期 {expected_bucket_count} 题，实际读取 {len(bucket)} 题")
-            if len(practice_types) == 1 and reported_count is not None and len(bucket) < reported_count:
-                raise RuntimeError(f"题数不匹配：平台报告 {reported_count} 题，实际读取 {len(bucket)} 题")
 
             for item in bucket:
                 qid = str(item.get("questionid") or "").strip()
@@ -239,14 +255,11 @@ class CCTRClient:
         if question_types:
             body += "&" + _encode_params([("questiontypeid", ",".join(q.question_type_id or q.id for q in question_types))])
 
-        r = self._client.post(
+        d = self._post_json(
             f"{BASE}?act=studentpracticeapi&op=getStudentPractiseQuestionList",
             data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            default_err="获取题目失败",
         )
-        d = r.json()
-        if d["code"] != 200:
-            raise RuntimeError(d["datas"].get("error", "获取题目失败"))
         datas = d.get("datas") or {}
         raw_list = datas.get("questionlist")
         if not isinstance(raw_list, list):

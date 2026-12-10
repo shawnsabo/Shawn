@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
@@ -469,7 +471,8 @@ class PlatformBrowserDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("知卷 Studio · 多平台网页登录与题库捕获（学习通 / 雨课堂 / 智慧树 / MOOC）")
         self.setWindowIcon(_build_atelier_icon())
-        self.resize(1180, 800)
+        _clamp_window_to_screen(self, 1180, 800)
+        is_dark = bool(load_settings().get("dark_mode", False))
         self.captured_practices: list[dict] = []
         self._workers: list[QThread] = []
         self._direct_mode = True
@@ -486,8 +489,17 @@ class PlatformBrowserDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        bg_bar = "#181a20" if is_dark else "#f4f3ef"
+        bd_bar = "#2c303a" if is_dark else "#e2dfd7"
+        btn_bg = "#23262e" if is_dark else "#faf9f6"
+        btn_fg = "#eef0f6" if is_dark else "#141413"
+        btn_bd = "#383d4a" if is_dark else "#cbc7bd"
+        btn_hov = "#2d313c" if is_dark else "#eae7e0"
+        inp_bg = "#13151a" if is_dark else "#ffffff"
+        muted_fg = "#9ea4b3" if is_dark else "#57544e"
+
         top_wrap = QWidget(self)
-        top_wrap.setStyleSheet("background:#f4f3ef;border-bottom:1px solid #e2dfd7;")
+        top_wrap.setStyleSheet(f"background:{bg_bar};border-bottom:1px solid {bd_bar};")
         top_box = QVBoxLayout(top_wrap)
         top_box.setContentsMargins(12, 8, 12, 8)
         top_box.setSpacing(6)
@@ -497,8 +509,8 @@ class PlatformBrowserDialog(QDialog):
         for _key, (label, url) in PLATFORM_PRESETS.items():
             btn = QPushButton(label, self)
             btn.setStyleSheet(
-                "QPushButton{padding:5px 10px;border:1px solid #cbc7bd;border-radius:5px;background:#faf9f6;color:#141413;font-size:12px;}"
-                "QPushButton:hover{background:#eae7e0;}"
+                f"QPushButton{{padding:5px 10px;border:1px solid {btn_bd};border-radius:5px;background:{btn_bg};color:{btn_fg};font-size:12px;}}"
+                f"QPushButton:hover{{background:{btn_hov};}}"
             )
             btn.clicked.connect(lambda _chk=False, u=url: self._navigate(u))
             row1.addWidget(btn)
@@ -534,16 +546,16 @@ class PlatformBrowserDialog(QDialog):
         self._reload_btn.setToolTip("强制停止并重新加载当前页面")
         for b in (self._back_btn, self._reload_btn):
             b.setStyleSheet(
-                "QPushButton{padding:5px;border:1px solid #cbc7bd;border-radius:5px;background:#fff;color:#141413;}"
-                "QPushButton:hover{background:#eae7e0;}"
-                "QPushButton:disabled{color:#b6b2a9;background:#f4f3ef;}"
+                f"QPushButton{{padding:5px;border:1px solid {btn_bd};border-radius:5px;background:{inp_bg};color:{btn_fg};}}"
+                f"QPushButton:hover{{background:{btn_hov};}}"
+                f"QPushButton:disabled{{color:#787c8a;background:{bg_bar};}}"
             )
         row2.addWidget(self._back_btn)
         row2.addWidget(self._reload_btn)
 
         self._url_edit = QLineEdit(self)
         self._url_edit.setPlaceholderText("输入或粘贴学习通/雨课堂/学校测验网址，回车访问…")
-        self._url_edit.setStyleSheet("padding:5px 10px;border:1px solid #cbc7bd;border-radius:5px;background:#fff;color:#141413;font-size:12px;")
+        self._url_edit.setStyleSheet(f"padding:5px 10px;border:1px solid {btn_bd};border-radius:5px;background:{inp_bg};color:{btn_fg};font-size:12px;")
         row2.addWidget(self._url_edit, 1)
 
         self._proxy_btn = QPushButton("直连模式 ✓", self)
@@ -557,7 +569,7 @@ class PlatformBrowserDialog(QDialog):
 
         self._status_lbl = QLabel("正在连接平台页面…", self)
         self._status_lbl.setMinimumWidth(250)
-        self._status_lbl.setStyleSheet("color:#57544e;font-size:12px;padding:0 4px;")
+        self._status_lbl.setStyleSheet(f"color:{muted_fg};font-size:12px;padding:0 4px;")
         row2.addWidget(self._status_lbl)
 
         top_box.addLayout(row2)
@@ -1071,7 +1083,8 @@ class AiWebAssistantDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("知卷 Studio · 一键自动填入 AI 工作台（就绪后直接按 Enter 回车发送）")
         self.setWindowIcon(_build_atelier_icon())
-        self.resize(1240, 820)
+        _clamp_window_to_screen(self, 1240, 820)
+        is_dark = bool(load_settings().get("dark_mode", False))
         self._handoff = handoff_info or {}
         self._direct_mode = True
         self._auto_filled = False
@@ -1083,8 +1096,16 @@ class AiWebAssistantDialog(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        bg_bar = "#181a20" if is_dark else "#f4f3ef"
+        bd_bar = "#2c303a" if is_dark else "#d8d4ca"
+        btn_bg = "#23262e" if is_dark else "#ffffff"
+        btn_fg = "#eef0f6" if is_dark else "#141413"
+        btn_bd = "#383d4a" if is_dark else "#cbc7bd"
+        btn_hov = "#2d313c" if is_dark else "#eae7e0"
+        inp_bg = "#13151a" if is_dark else "#ffffff"
+
         top_wrap = QWidget(self)
-        top_wrap.setStyleSheet("background:#f4f3ef;border-bottom:1px solid #d8d4ca;")
+        top_wrap.setStyleSheet(f"background:{bg_bar};border-bottom:1px solid {bd_bar};")
         top_box = QVBoxLayout(top_wrap)
         top_box.setContentsMargins(10, 8, 10, 8)
         top_box.setSpacing(6)
@@ -1095,8 +1116,8 @@ class AiWebAssistantDialog(QDialog):
             short = label.split("（")[0]
             btn = QPushButton(short, self)
             btn.setStyleSheet(
-                "QPushButton{padding:5px 10px;border:1px solid #cbc7bd;border-radius:5px;background:#fff;color:#141413;font-size:12px;}"
-                "QPushButton:hover{background:#eae7e0;}"
+                f"QPushButton{{padding:5px 10px;border:1px solid {btn_bd};border-radius:5px;background:{btn_bg};color:{btn_fg};font-size:12px;}}"
+                f"QPushButton:hover{{background:{btn_hov};}}"
             )
             btn.clicked.connect(lambda _chk=False, u=url, lbl=short: self._switch_site(u, lbl))
             row1.addWidget(btn)
@@ -1104,8 +1125,8 @@ class AiWebAssistantDialog(QDialog):
 
         self._fill_btn = QPushButton("① 重新自动填入", self)
         self._fill_btn.setStyleSheet(
-            "QPushButton{padding:6px 12px;border:1px solid #cbc7bd;border-radius:5px;background:#fff;color:#141413;font-weight:600;font-size:12px;}"
-            "QPushButton:hover{background:#eae7e0;}"
+            f"QPushButton{{padding:6px 12px;border:1px solid {btn_bd};border-radius:5px;background:{btn_bg};color:{btn_fg};font-weight:600;font-size:12px;}}"
+            f"QPushButton:hover{{background:{btn_hov};}}"
         )
         self._fill_btn.clicked.connect(lambda: self._fill_and_copy_prompt(force=True))
         row1.addWidget(self._fill_btn)
@@ -1129,17 +1150,19 @@ class AiWebAssistantDialog(QDialog):
         row2 = QHBoxLayout()
         row2.setSpacing(6)
         self._reload_btn = QPushButton("↻ 刷新", self)
-        self._reload_btn.setStyleSheet("QPushButton{padding:4px 10px;border:1px solid #cbc7bd;border-radius:5px;background:#fff;font-size:12px;}")
+        self._reload_btn.setStyleSheet(f"QPushButton{{padding:4px 10px;border:1px solid {btn_bd};border-radius:5px;background:{btn_bg};color:{btn_fg};font-size:12px;}}")
         row2.addWidget(self._reload_btn)
         self._url_edit = QLineEdit(self)
-        self._url_edit.setStyleSheet("padding:4px 8px;border:1px solid #cbc7bd;border-radius:5px;background:#fff;font-size:12px;")
+        self._url_edit.setStyleSheet(f"padding:4px 8px;border:1px solid {btn_bd};border-radius:5px;background:{inp_bg};color:{btn_fg};font-size:12px;")
         row2.addWidget(self._url_edit, 1)
         self._proxy_btn = QPushButton("直连模式 ✓", self)
         self._proxy_btn.setStyleSheet("QPushButton{padding:4px 10px;border:1px solid #b5cfc4;border-radius:5px;background:#eef6f2;color:#1e6b4e;font-size:12px;font-weight:600;}")
         self._proxy_btn.clicked.connect(self._toggle_proxy_mode)
         row2.addWidget(self._proxy_btn)
         self._status_lbl = QLabel("⏳ 正在加载对话页面，输入框就绪后将自动填入全部预处理资料，您只需按 Enter（回车）发送…", self)
-        self._status_lbl.setStyleSheet("color:#57544e;font-size:12px;font-weight:600;padding:3px 8px;background:#eae7e0;border-radius:4px;")
+        lbl_bg = "#23262e" if is_dark else "#eae7e0"
+        lbl_fg = "#d1d5db" if is_dark else "#57544e"
+        self._status_lbl.setStyleSheet(f"color:{lbl_fg};font-size:12px;font-weight:600;padding:3px 8px;background:{lbl_bg};border-radius:4px;")
         row2.addWidget(self._status_lbl)
         top_box.addLayout(row2)
         root.addWidget(top_wrap)
@@ -1343,6 +1366,27 @@ class _AtelierWebView(QWebEngineView):
             event.acceptProposedAction()
         else:
             event.ignore()
+
+    def contextMenuEvent(self, event):
+        page = self.page()
+        if page is None:
+            return
+        menu = QMenu(self)
+        actions = [
+            ("复制", QWebEnginePage.WebAction.Copy),
+            ("剪切", QWebEnginePage.WebAction.Cut),
+            ("粘贴", QWebEnginePage.WebAction.Paste),
+            ("全选", QWebEnginePage.WebAction.SelectAll),
+        ]
+        added = 0
+        for label, web_act in actions:
+            qa = page.action(web_act)
+            if qa is not None and qa.isEnabled():
+                act = menu.addAction(label)
+                act.triggered.connect(qa.trigger)
+                added += 1
+        if added > 0:
+            menu.exec(event.globalPos())
 
     def dragLeaveEvent(self, event):
         self.page().runJavaScript("window._setDragOverlay && window._setDragOverlay(false);")
@@ -2148,6 +2192,9 @@ class DesktopBridge(QObject):
     def testAiModel(self, cfg_json: str):
         try:
             prof = save_ai_config(ModelProfile.from_dict(json.loads(cfg_json)))
+            if prof.preset == "builtin_local":
+                mkey = prof.model if prof.model in BUILTIN_MODELS else ""
+                prof = builtin_ai.get_model_profile(mkey, custom_prompt=prof.custom_prompt)
         except Exception as e:
             self.aiTestDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return
@@ -2438,6 +2485,7 @@ class DesktopBridge(QObject):
 
     @Slot(str)
     def explainAiQuestion(self, payload_json: str):
+        qid = ""
         try:
             body = json.loads(payload_json)
             qid = str(body.get("qid") or "").strip()
@@ -2459,7 +2507,7 @@ class DesktopBridge(QObject):
                     self.aiExplainDone.emit(json.dumps({"ok": False, "qid": qid, "error": "请先点击 Step 2「✨ 一键开启内置 AI」或填入 API Key"}, ensure_ascii=False))
                     return
         except Exception as e:
-            self.aiExplainDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+            self.aiExplainDone.emit(json.dumps({"ok": False, "qid": qid, "error": str(e)}, ensure_ascii=False))
             return
 
         w = _AiExplainWorker(q, topic, self._ai_ws.notes, prof, follow_up=follow_up, history=history, use_builtin=use_builtin, model_key=model_key)
@@ -2825,6 +2873,20 @@ class DesktopBridge(QObject):
             w.windowHandle().startSystemResize(qt_edge)
 
 
+def _clamp_window_to_screen(win: QWidget, target_w: int, target_h: int) -> None:
+    screen_obj = win.screen() or QApplication.primaryScreen()
+    if screen_obj is None:
+        win.resize(target_w, target_h)
+        return
+    avail = screen_obj.availableGeometry()
+    w = min(target_w, max(640, int(avail.width() * 0.94)))
+    h = min(target_h, max(520, int(avail.height() * 0.92)))
+    win.resize(w, h)
+    x = avail.x() + max(0, (avail.width() - w) // 2)
+    y = avail.y() + max(0, (avail.height() - h) // 2)
+    win.move(x, y)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -2838,18 +2900,15 @@ class MainWindow(QMainWindow):
             | Qt.WindowType.WindowSystemMenuHint
         )
         self._dwm_applied = False
-        self.setMinimumSize(QSize(680, 560))
-        self.resize(1340, 840)
-
-        screen = self.screen().availableGeometry()
-        self.move((screen.width() - self.width()) // 2, (screen.height() - self.height()) // 2)
+        self.setMinimumSize(QSize(680, 520))
+        _clamp_window_to_screen(self, 1340, 840)
 
         # 主线程初始化内置 QtWebEngine PDF 打印桥（供内置/兜底模式使用）
         init_qt_pdf_bridge(self)
 
         self._bridge = DesktopBridge(self)
         self._view = _AtelierWebView(self, self._bridge)
-        self._view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self._view.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
         settings = self._view.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
@@ -2951,6 +3010,27 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+    def _has_active_work(self) -> bool:
+        try:
+            if hasattr(self, "_bridge") and any(w.isRunning() for w in self._bridge._workers):
+                return True
+            if any(t.status == TaskStatus.PROCESSING for t in get_all_tasks()):
+                return True
+        except Exception:
+            pass
+        return False
+
     def closeEvent(self, event):
+        if not getattr(self, "_force_close", False) and self._has_active_work():
+            ans = QMessageBox.question(
+                self,
+                "确认退出",
+                "当前仍有导出、模型下载或 AI 梳理任务正在进行，现在关闭会中止当前任务。\n确定要退出软件吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         self.shutdown()
         super().closeEvent(event)

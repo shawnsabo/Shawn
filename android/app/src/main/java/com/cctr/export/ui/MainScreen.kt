@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -110,6 +113,13 @@ private val WIZARD_STEPS = listOf(
 fun MainScreen(vm: MainViewModel) {
     val state by vm.state.collectAsState()
     val navTabs = NAV_TABS
+
+    BackHandler(enabled = state.browserVisible || (state.activeTab == 0 && state.wizardStep > 1)) {
+        when {
+            state.browserVisible -> vm.closePlatformBrowser()
+            state.activeTab == 0 && state.wizardStep > 1 -> vm.setWizardStep(state.wizardStep - 1)
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1071,7 +1081,7 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                                     .clickable { vm.loadCaptcha() }
                             ) {
                                 when {
-                                    state.captchaLoading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 1.8.dp, color = CctrColors.InkPrimary)
+                                    state.captchaLoading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 1.8.dp, color = Color(0xFF141413))
                                     captchaImage != null -> Image(
                                         bitmap = captchaImage,
                                         contentDescription = "刷新验证码",
@@ -1559,11 +1569,15 @@ private fun ExportStatusBanner(vm: MainViewModel, state: MainUiState) {
                         AtelierPrimaryButton(
                             text = "打开成稿",
                             onClick = { openExportedFile(context, File(res.path)) },
-                            modifier = Modifier.width(108.dp)
+                            modifier = Modifier.width(104.dp)
+                        )
+                        AtelierGhostButton(
+                            text = "分享",
+                            onClick = { shareExportedFile(context, File(res.path)) }
                         )
                         AtelierGhostButton(
                             text = "查看归档",
-                            onClick = { vm.setTab(2) }
+                            onClick = { vm.setTab(3) }
                         )
                     }
                 }
@@ -1743,22 +1757,26 @@ private fun A4SpecimenPanel(state: MainUiState) {
                             }
 
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val paperInk = Color(0xFF141413)
+                                val paperSubInk = Color(0xFF44403C)
+                                val paperMutedInk = Color(0xFF6B7280)
+                                val paperHairline = Color(0xFFE5E2DC)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("示例讲义 · 导论与计算", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
-                                    Text("210×297 mm", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                                    Text("示例讲义 · 导论与计算", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = paperInk)
+                                    Text("210×297 mm", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = paperMutedInk)
                                 }
-                                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
+                                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(paperHairline))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("第 1 题", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
-                                    Text("(2683548)", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                                    Text("第 1 题", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = paperInk)
+                                    Text("(2683548)", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = paperMutedInk)
                                 }
                                 Text(
                                     "理想电偶极子远区辐射电场强度幅度与距离 r 的关系为（  ）。",
                                     fontSize = 11.5.sp,
-                                    color = CctrColors.InkPrimary
+                                    color = paperInk
                                 )
-                                Text("A. 与 r 成正比", fontSize = 11.5.sp, color = CctrColors.InkSecondary)
-                                Text("B. 与 1/r² 成正比", fontSize = 11.5.sp, color = CctrColors.InkSecondary)
+                                Text("A. 与 r 成正比", fontSize = 11.5.sp, color = paperSubInk)
+                                Text("B. 与 1/r² 成正比", fontSize = 11.5.sp, color = paperSubInk)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -1773,18 +1791,18 @@ private fun A4SpecimenPanel(state: MainUiState) {
                                         "C. 与 1/r 成正比",
                                         fontSize = 11.5.sp,
                                         fontWeight = if (redHighlight) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (redHighlight) CctrColors.AccentSeal else CctrColors.InkSecondary,
+                                        color = if (redHighlight) CctrColors.AccentSeal else paperSubInk,
                                         modifier = Modifier.padding(vertical = 2.dp)
                                     )
                                 }
-                                Text("D. 与 r² 成正比", fontSize = 11.5.sp, color = CctrColors.InkSecondary)
+                                Text("D. 与 r² 成正比", fontSize = 11.5.sp, color = paperSubInk)
 
                                 if (showAnswer) {
                                     Spacer(Modifier.height(2.dp))
-                                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
+                                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(paperHairline))
                                     Surface(
-                                        color = if (redHighlight) CctrColors.AccentSealSoft else CctrColors.BgCanvas,
-                                        border = BorderStroke(1.dp, if (redHighlight) CctrColors.AccentSeal.copy(alpha = 0.28f) else CctrColors.BorderHairline),
+                                        color = if (redHighlight) CctrColors.AccentSealSoft else Color(0xFFF6F5F1),
+                                        border = BorderStroke(1.dp, if (redHighlight) CctrColors.AccentSeal.copy(alpha = 0.28f) else paperHairline),
                                         shape = RoundedCornerShape(3.dp)
                                     ) {
                                         Text(
@@ -1792,7 +1810,7 @@ private fun A4SpecimenPanel(state: MainUiState) {
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (redHighlight) CctrColors.AccentSeal else CctrColors.InkPrimary,
+                                            color = if (redHighlight) CctrColors.AccentSeal else paperInk,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
@@ -1988,12 +2006,22 @@ private fun decodeJsResult(raw: String?): String {
 private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    BackHandler {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            vm.closePlatformBrowser()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CctrColors.BgCanvas)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -2081,8 +2109,10 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         databaseEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
                         userAgentString = WebPlatformExtractor.DESKTOP_USER_AGENT
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         setSupportZoom(true)
@@ -2090,6 +2120,11 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
                         displayZoomControls = false
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val sch = request?.url?.scheme?.lowercase().orEmpty()
+                            return sch != "http" && sch != "https"
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript(WebPlatformExtractor.XHR_INTERCEPT_JS, null)
@@ -2103,6 +2138,11 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
                     webViewRef = this
                     loadUrl(state.browserInitialUrl)
                 }
+            },
+            onRelease = { wv ->
+                wv.handler?.removeCallbacksAndMessages(null)
+                wv.stopLoading()
+                wv.destroy()
             }
         )
     }
@@ -2123,20 +2163,28 @@ private fun mimeForExportFile(file: File): String {
 }
 
 private fun openExportedFile(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, mimeForExportFile(file))
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeForExportFile(file))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "打开导出成稿"))
+    }.onFailure {
+        Toast.makeText(context, "未找到可打开该格式的应用或文件不存在", Toast.LENGTH_SHORT).show()
     }
-    context.startActivity(Intent.createChooser(intent, "打开导出成稿"))
 }
 
 private fun shareExportedFile(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = mimeForExportFile(file)
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeForExportFile(file)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "分享导出成稿"))
+    }.onFailure {
+        Toast.makeText(context, "拉起系统分享失败：${it.message ?: "请检查文件是否存在"}", Toast.LENGTH_SHORT).show()
     }
-    context.startActivity(Intent.createChooser(intent, "分享导出成稿"))
 }

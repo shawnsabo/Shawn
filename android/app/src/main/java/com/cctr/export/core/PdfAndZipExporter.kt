@@ -25,6 +25,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -209,24 +210,10 @@ class PdfAndZipExporter(private val context: Context) {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val uri = request?.url ?: return null
                     val scheme = uri.scheme?.lowercase().orEmpty()
-                    val host = uri.host?.lowercase().orEmpty()
                     if (scheme == "data" || scheme == "about") return null
-                    if (scheme == "https" && (
-                            host == "cctrcloud.net" || host.endsWith(".cctrcloud.net") ||
-                            host == "aliyuncs.com" || host.endsWith(".aliyuncs.com") ||
-                            host == "chaoxing.com" || host.endsWith(".chaoxing.com") ||
-                            host == "xuexitong.com" || host.endsWith(".xuexitong.com") ||
-                            host == "ddfv2.com" || host.endsWith(".ddfv2.com") ||
-                            host == "yuketang.cn" || host.endsWith(".yuketang.cn") ||
-                            host == "xuetangx.com" || host.endsWith(".xuetangx.com") ||
-                            host == "myqcloud.com" || host.endsWith(".myqcloud.com") ||
-                            host == "qcloud.com" || host.endsWith(".qcloud.com") ||
-                            host == "icourse163.org" || host.endsWith(".icourse163.org") ||
-                            host == "126.net" || host.endsWith(".126.net") ||
-                            host == "zhihuishu.com" || host.endsWith(".zhihuishu.com") ||
-                            host == "icve.com.cn" || host.endsWith(".icve.com.cn")
-                        )
-                    ) return null
+                    if ((scheme == "https" || scheme == "http") && Integrity.isAllowedImageUrl(uri.toString())) {
+                        return null
+                    }
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
 
@@ -639,7 +626,7 @@ class PdfAndZipExporter(private val context: Context) {
             mergeChunkFilesToTarget(chunkFiles, localFile)
         } finally {
             session.close()
-            withContext(Dispatchers.IO) { tempDir.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
         }
 
         onProgress("正在写入系统 Download/CCTRExport 目录…", 0.98f)
@@ -765,7 +752,7 @@ class PdfAndZipExporter(private val context: Context) {
             }
         } finally {
             session.close()
-            withContext(Dispatchers.IO) { tempDir.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
         }
 
         onProgress("正在写入系统 Download/CCTRExport 目录…", 0.98f)
@@ -875,7 +862,7 @@ class PdfAndZipExporter(private val context: Context) {
             mergeChunkFilesToTarget(chunkFiles, localFile)
         } finally {
             session.close()
-            withContext(Dispatchers.IO) { tempDir.deleteRecursively() }
+            withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
         }
         withContext(Dispatchers.IO) {
             mirrorToDownloads(fileName, "application/pdf", localFile)

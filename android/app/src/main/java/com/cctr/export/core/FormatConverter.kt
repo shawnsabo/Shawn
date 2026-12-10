@@ -210,7 +210,7 @@ object FormatConverter {
             put("[Content_Types].xml", contentTypes)
             put("_rels/.rels", rootRels)
             put("xl/workbook.xml", workbookXml)
-            put("xl/_rels/workbook.rels", workbookRels)
+            put("xl/_rels/workbook.xml.rels", workbookRels)
             put("xl/styles.xml", stylesXml)
             put("xl/worksheets/sheet1.xml", sheetXml)
         }

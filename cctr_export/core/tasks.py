@@ -81,8 +81,9 @@ class TaskEngine:
         client: Optional[CCTRClient] = None
         try:
             all_questions = []
+            seen_qids: set[str] = set()
             variant = "withAnswersRed"
-            practiced_only: Optional[bool] = None
+            any_practiced_only = False
             smart_pagination = True
 
             needs_cctr = any(
@@ -95,16 +96,27 @@ class TaskEngine:
                     add_log(task_id, LogLevel.INFO, "复用登录会话 key")
                     client.key = task.auth_key
                 else:
-                    add_log(task_id, LogLevel.WARN, "任务未携带登录会话，请在界面登录后重新提交任务")
-                    client.login()
+                    raise RuntimeError("登录会话已失效，请返回界面重新登录后提交任务")
+
+            def _append_unique_questions(qs: list, ns_prefix: str) -> None:
+                for q in qs:
+                    if q.id in seen_qids:
+                        candidate_id = f"{ns_prefix}:{q.id}" if ns_prefix else f"{len(seen_qids) + 1}:{q.id}"
+                        while candidate_id in seen_qids:
+                            candidate_id = f"{candidate_id}_{len(seen_qids) + 1}"
+                        q.id = candidate_id
+                    seen_qids.add(q.id)
+                    all_questions.append(q)
 
             for cfg in task.config:
                 practice = Practice.from_json(cfg["practice"])
                 chapters = [ChapterType.from_dict(c) for c in cfg.get("chapters", [])]
                 qtypes = [QuestionType.from_dict(q) for q in cfg.get("question_types", [])]
                 variant = cfg.get("variant", variant)
-                if cfg.get("practiced_only") is True:
-                    practiced_only = True
+                raw_po = cfg.get("practiced_only")
+                cfg_practiced: Optional[bool] = raw_po if isinstance(raw_po, bool) else None
+                if cfg_practiced is True:
+                    any_practiced_only = True
                 if cfg.get("smart_pagination") is False:
                     smart_pagination = False
 
@@ -115,7 +127,7 @@ class TaskEngine:
                         chapters=chapters or None,
                         question_types=qtypes or None,
                     )
-                    all_questions.extend(qs)
+                    _append_unique_questions(qs, practice.practise_id or "bank")
                     add_log(task_id, LogLevel.INFO, f"✓ 「{practice.practice_name}」已载入 {len(qs)} 道题目")
                 else:
                     assert client is not None
@@ -124,7 +136,7 @@ class TaskEngine:
                         practice,
                         chapters=chapters or None,
                         question_types=qtypes or None,
-                        practiced=practiced_only,
+                        practiced=cfg_practiced,
                     )
                     if client.last_missing_answer_ids:
                         preview_ids = ", ".join(client.last_missing_answer_ids[:5])
@@ -134,7 +146,7 @@ class TaskEngine:
                             LogLevel.WARN,
                             f"有 {len(client.last_missing_answer_ids)} 道题平台未返回参考答案（ID: {preview_ids}{suffix}），已自动标注「（平台未提供参考答案）」并继续导出",
                         )
-                    all_questions.extend(qs)
+                    _append_unique_questions(qs, practice.practise_id or "cctr")
                     add_log(task_id, LogLevel.INFO, f"✓ 「{practice.practice_name}」获取并核对 {len(qs)} 道题目")
 
             if not all_questions:
@@ -170,8 +182,8 @@ class TaskEngine:
                 "withAnswersRed": "红标答案",
                 "withAnswersPlain": "普通答案",
                 "withoutAnswers": "无答案",
-            }.get(variant, variant)
-            mode_tag = "_仅已练" if practiced_only else ""
+            }.get(variant, safe_archive_segment(str(variant or "默认")))
+            mode_tag = "_仅已练" if any_practiced_only else ""
             file_stem = f"#{task_id}_{scope_label}{mode_tag}_{variant_tag}"
 
             def progress(cur: int, tot: int):
@@ -259,6 +271,7 @@ class TaskEngine:
         finally:
             with self._lock:
                 self._active_tasks.pop(task_id, None)
+                self._progress_callbacks.pop(task_id, None)
             if client:
                 client.close()
 

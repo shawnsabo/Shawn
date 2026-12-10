@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import html as html_lib
 import io
 import json
@@ -264,7 +265,7 @@ def export_questions_to_xlsx(
         zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
         zf.writestr("_rels/.rels", root_rels.encode("utf-8"))
         zf.writestr("xl/workbook.xml", workbook_xml.encode("utf-8"))
-        zf.writestr("xl/_rels/workbook.rels", workbook_rels.encode("utf-8"))
+        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels.encode("utf-8"))
         zf.writestr("xl/styles.xml", styles_xml.encode("utf-8"))
         zf.writestr("xl/worksheets/sheet1.xml", sheet_xml.encode("utf-8"))
     return out_path
@@ -892,6 +893,16 @@ def _import_csv_or_tsv(text: str, title: str, delimiter: str) -> list[Question]:
     return _rows_to_questions(rows, title)
 
 
+def _read_text_with_fallback(p: Path) -> str:
+    raw = p.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def import_questions_from_file(path: str | Path, default_subject: str = "") -> tuple[str, list[Question]]:
     p = Path(path)
     title = default_subject or p.stem or "导入题库"
@@ -902,13 +913,13 @@ def import_questions_from_file(path: str | Path, default_subject: str = "") -> t
         text = _docx_bytes_to_text(p.read_bytes())
         qs = parse_structured_text_questions(text, title)
     elif ext == ".json":
-        title, qs = parse_json_questions(p.read_text(encoding="utf-8-sig"), title)
+        title, qs = parse_json_questions(_read_text_with_fallback(p), title)
     elif ext in (".csv", ".tsv"):
-        raw = p.read_text(encoding="utf-8-sig")
+        raw = _read_text_with_fallback(p)
         delim = "\t" if ext == ".tsv" or raw.startswith("#separator:tab") else ","
         qs = _import_csv_or_tsv(raw, title, delim)
     elif ext in (".txt", ".md", ".markdown"):
-        qs = parse_structured_text_questions(p.read_text(encoding="utf-8-sig"), title)
+        qs = parse_structured_text_questions(_read_text_with_fallback(p), title)
     else:
         raise ValueError(f"暂不支持的文件格式：{ext}（支持 .xlsx / .docx / .txt / .md / .json / .csv / .tsv）")
 
@@ -926,14 +937,29 @@ def _banks_dir() -> Path:
     return d
 
 
+_SAFE_BANK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _safe_bank_path(bank_id: str) -> Path:
+    bid = str(bank_id or "").strip()
+    if not _SAFE_BANK_ID_RE.fullmatch(bid):
+        raise ValueError(f"非法的本地题库标识符：{bank_id!r}")
+    root = _banks_dir().resolve()
+    target = (root / f"{bid}.json").resolve()
+    if target.parent != root:
+        raise ValueError(f"非法的本地题库路径：{bank_id!r}")
+    return target
+
+
 def save_local_bank(title: str, source_label: str, questions: list[Question], bank_id: Optional[str] = None) -> Practice:
     items = validate_questions(questions)
-    bid = bank_id or uuid.uuid4().hex[:12]
+    bid = (bank_id or uuid.uuid4().hex[:12]).strip()
     clean_title = (title or "未命名题库").strip() or "未命名题库"
     clean_source = (source_label or "多平台题库").strip() or "多平台题库"
-    target = _banks_dir() / f"{bid}.json"
+    target = _safe_bank_path(bid)
     export_questions_to_json(items, target, variant="withAnswersRed", title=clean_title)
-    numeric_id = -(abs(hash(bid)) % 900_000_000 + 1000)
+    digest = int.from_bytes(hashlib.sha256(bid.encode("utf-8")).digest()[:4], "big")
+    numeric_id = -(digest % 900_000_000 + 1000)
     return Practice(
         id=numeric_id,
         courseid="__local_bank__",
@@ -952,7 +978,7 @@ def load_local_bank_questions(
     chapters: Optional[list[ChapterType]] = None,
     question_types: Optional[list[QuestionType]] = None,
 ) -> list[Question]:
-    target = _banks_dir() / f"{bank_id}.json"
+    target = _safe_bank_path(bank_id)
     if not target.exists():
         raise FileNotFoundError(f"本地题库缓存不存在或已清理：{bank_id}")
     _, items = parse_json_questions(target.read_text(encoding="utf-8"), bank_id)

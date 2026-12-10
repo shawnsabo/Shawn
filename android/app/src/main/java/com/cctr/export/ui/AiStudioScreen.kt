@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -66,6 +67,15 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
     var showPasteReplyBox by remember { mutableStateOf(false) }
     var pastedReplyText by remember { mutableStateOf("") }
     var editTopicMode by remember { mutableStateOf(false) }
+    var revealedOpenQids by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    BackHandler(enabled = showManualNoteDialog || showPasteReplyBox || editTopicMode) {
+        when {
+            showManualNoteDialog -> showManualNoteDialog = false
+            showPasteReplyBox -> showPasteReplyBox = false
+            editTopicMode -> editTopicMode = false
+        }
+    }
     var draftTopicName by remember { mutableStateOf("") }
     var draftTopicImp by remember { mutableStateOf("核心高频") }
     var draftTopicSummary by remember { mutableStateOf("") }
@@ -555,11 +565,13 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                             picked = state.aiQuizPicks[q.id],
                             multiDraft = state.aiQuizMultiDraft[q.id].orEmpty(),
                             selfMark = state.aiQuizSelfMarks[q.id],
+                            revealedOpen = q.id in revealedOpenQids,
                             explanation = state.aiExplanations[q.id],
                             followUpDraft = followUpDrafts[q.id].orEmpty(),
                             onFollowUpDraftChange = { followUpDrafts = followUpDrafts + (q.id to it) },
                             onPickOpt = { oi, isMulti -> vm.pickQuizOption(q.id, oi, isMulti) },
                             onConfirmMulti = { vm.confirmMultiQuiz(q.id) },
+                            onRevealOpen = { revealedOpenQids = revealedOpenQids + q.id },
                             onMarkOpen = { ok -> vm.markOpenQuizQuestion(q.id, ok) },
                             onExplain = { fu -> vm.explainQuestionWithTutor(q.id, fu) }
                         )
@@ -611,16 +623,18 @@ private fun TopicQuestionCard(
     picked: List<Int>?,
     multiDraft: List<Int>,
     selfMark: Boolean?,
+    revealedOpen: Boolean,
     explanation: String?,
     followUpDraft: String,
     onFollowUpDraftChange: (String) -> Unit,
     onPickOpt: (Int, Boolean) -> Unit,
     onConfirmMulti: () -> Unit,
+    onRevealOpen: () -> Unit,
     onMarkOpen: (Boolean) -> Unit,
     onExplain: (String) -> Unit
 ) {
     val isMulti = q.questionType.contains("多选") || q.questionType.contains("不定项") || q.options.count { it.isTrue } > 1
-    val showAns = !quizMode || picked != null || selfMark != null
+    val showAns = !quizMode || picked != null || selfMark != null || (q.options.isEmpty() && revealedOpen)
 
     Surface(
         color = CctrColors.BgSurface,
@@ -687,9 +701,13 @@ private fun TopicQuestionCard(
                 AiActionChip("确认多选答案", primary = true) { onConfirmMulti() }
             }
             if (quizMode && q.options.isEmpty() && selfMark == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AiActionChip("✅ 我答对了", primary = true) { onMarkOpen(true) }
-                    AiActionChip("❌ 记入待复习") { onMarkOpen(false) }
+                if (!revealedOpen) {
+                    AiActionChip("👁 查看参考答案", primary = true) { onRevealOpen() }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AiActionChip("✅ 我答对了", primary = true) { onMarkOpen(true) }
+                        AiActionChip("❌ 记入错题本") { onMarkOpen(false) }
+                    }
                 }
             }
 
