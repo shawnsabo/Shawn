@@ -45,6 +45,7 @@ from ..core.database import (
     delete_task,
     get_all_logs,
     get_all_tasks,
+    record_completed_export,
     update_task_status,
 )
 from ..core.exporter import init_qt_pdf_bridge
@@ -104,7 +105,7 @@ from ..core.kernels import (
     set_export_dir,
     set_preferred_kernel,
 )
-from ..core.models import ChapterType, Practice, QuestionType
+from ..core.models import ChapterType, Option, Practice, Question, QuestionType
 from ..core.tasks import engine
 from ..core.web_capture import (
     DETECT_PAGE_STATUS_JS,
@@ -1760,7 +1761,15 @@ class DesktopBridge(QObject):
         self._workers: list[QThread] = []
         self._last_state_json = ""
         self._ai_ws = KnowledgeWorkspace()
+        self._ai_study_state: dict = {
+            "quizPicks": {},
+            "selfMarks": {},
+            "wrongIds": [],
+            "explanations": {},
+            "studyMode": "study",
+        }
         self._builtin_dl_cancel: threading.Event | None = None
+        self._restore_ai_state_file()
         try:
             cleanup_empty_legacy_output_dirs()
         except Exception:
@@ -1879,6 +1888,7 @@ class DesktopBridge(QObject):
             "aiCliAgents": probe_local_cli_agents(),
             "builtinAi": bi_st,
             "aiWorkspace": self._ai_ws_payload(),
+            "aiStudyState": self._ai_study_state,
             **tasks_logs,
         }
         self._last_state_json = json.dumps(tasks_logs, ensure_ascii=False)
@@ -2197,12 +2207,199 @@ class DesktopBridge(QObject):
             "preprocess_report": clean_rep,
         }
 
+    def _ai_state_file(self) -> Path:
+        p = Path.home() / ".cctr_export" / "ai_workspace_state.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _save_ai_state_file(self):
+        try:
+            p = self._ai_state_file()
+            if not self._ai_ws.questions and not self._ai_ws.notes and not self._ai_ws.topics:
+                p.unlink(missing_ok=True)
+                return
+            ws_dict = self._ai_ws.to_dict()
+            rep = ws_dict.get("preprocess_report") or {}
+            if isinstance(rep, dict):
+                ws_dict["preprocess_report"] = {k: v for k, v in rep.items() if not str(k).startswith("_")}
+            ws_dict["studyState"] = self._ai_study_state
+            tmp = p.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(ws_dict, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, p)
+        except Exception:
+            pass
+
+    def _restore_ai_state_file(self):
+        try:
+            p = Path.home() / ".cctr_export" / "ai_workspace_state.json"
+            if not p.is_file():
+                return
+            raw = p.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            self._ai_ws = load_workspace_from_json(raw)
+            st = data.get("studyState")
+            if isinstance(st, dict):
+                self._ai_study_state = {
+                    "quizPicks": dict(st.get("quizPicks") or {}),
+                    "selfMarks": dict(st.get("selfMarks") or {}),
+                    "wrongIds": list(st.get("wrongIds") or []),
+                    "explanations": dict(st.get("explanations") or {}),
+                    "studyMode": str(st.get("studyMode") or "study"),
+                }
+        except Exception:
+            pass
+
     def _emit_ai_ws(self):
         if self._ai_ws.questions or self._ai_ws.notes:
             preprocess_workspace_materials(self._ai_ws)
         else:
             self._ai_ws.preprocess_report = {}
+        self._save_ai_state_file()
         self.aiStateUpdated.emit(json.dumps(self._ai_ws_payload(), ensure_ascii=False))
+
+    @Slot(str, result=str)
+    def saveAiStudyState(self, payload_json: str) -> str:
+        try:
+            data = json.loads(payload_json or "{}")
+            if isinstance(data, dict):
+                self._ai_study_state = {
+                    "quizPicks": dict(data.get("quizPicks") or {}),
+                    "selfMarks": dict(data.get("selfMarks") or {}),
+                    "wrongIds": list(data.get("wrongIds") or []),
+                    "explanations": dict(data.get("explanations") or {}),
+                    "studyMode": str(data.get("studyMode") or "study"),
+                }
+                self._save_ai_state_file()
+            return json.dumps({"ok": True}, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
+
+    @Slot(str, result=str)
+    def loadDemoSampleQuestions(self, target: str = "all") -> str:
+        """一键载入 5 道跨学科高频演示真题 + 1 份课堂笔记，便于首次零账号完整体验。"""
+        try:
+            demo_qs = [
+                Question(
+                    id="demo_calc_01",
+                    question_type="单选题",
+                    subject_html="已知函数 f(x) 在 x = 0 处连续，且 lim_{x->0} f(x)/x = 2，则 f'(0) 的值为（ ）。",
+                    answer="C",
+                    has_options=True,
+                    options=[
+                        Option(is_true=False, html="0"),
+                        Option(is_true=False, html="1"),
+                        Option(is_true=True, html="2"),
+                        Option(is_true=False, html="不存在"),
+                    ],
+                    subject_name="高等数学演示库",
+                    chapter_name="第一章 极限与导数",
+                    analysis_html="由连续性知 f(0) = lim f(x) = 0，因此导数定义 lim [f(x)-f(0)]/x = 2。",
+                    is_choice=True,
+                ),
+                Question(
+                    id="demo_ds_02",
+                    question_type="单选题",
+                    subject_html="对包含 n 个顶点的连通无向图进行深度优先搜索（DFS），若采用邻接表存储，其时间复杂度为（ ）。",
+                    answer="B",
+                    has_options=True,
+                    options=[
+                        Option(is_true=False, html="O(n^2)"),
+                        Option(is_true=True, html="O(n + e)"),
+                        Option(is_true=False, html="O(n log n)"),
+                        Option(is_true=False, html="O(e log n)"),
+                    ],
+                    subject_name="数据结构演示库",
+                    chapter_name="图与遍历算法",
+                    analysis_html="邻接表遍历每个顶点与每条边各访问常数次，总复杂度 O(|V|+|E|)。",
+                    is_choice=True,
+                ),
+                Question(
+                    id="demo_net_03",
+                    question_type="多选题",
+                    subject_html="以下关于 TCP 协议拥塞控制机制的描述，正确的有（ ）。",
+                    answer="ABD",
+                    has_options=True,
+                    options=[
+                        Option(is_true=True, html="慢开始阶段拥塞窗口 cwnd 按指数规律增长"),
+                        Option(is_true=True, html="收到三个重复 ACK 时触发快重传与快恢复"),
+                        Option(is_true=False, html="TCP 流量控制和拥塞控制使用完全相同的窗口发送指令"),
+                        Option(is_true=True, html="拥塞避免阶段每个 RTT 使 cwnd 线性加 1"),
+                    ],
+                    subject_name="计算机网络演示库",
+                    chapter_name="传输层拥塞控制",
+                    analysis_html="流量控制针对接收方缓存（rwnd），拥塞控制针对全网链路负载（cwnd），二者协同但含义不同。",
+                    is_choice=True,
+                ),
+                Question(
+                    id="demo_os_04",
+                    question_type="判断题",
+                    subject_html="在操作系统的页面置换算法中，LRU（最近最久未使用）算法属于堆栈式算法，不会出现 Belady 异常。",
+                    answer="正确",
+                    has_options=True,
+                    options=[
+                        Option(is_true=True, html="正确"),
+                        Option(is_true=False, html="错误"),
+                    ],
+                    subject_name="操作系统演示库",
+                    chapter_name="虚拟内存管理",
+                    analysis_html="栈算法满足包含性质：分配 M+1 个物理块时的驻留页集合始终包含分配 M 个块时的集合，因此无 Belady 异常。",
+                    is_choice=True,
+                ),
+                Question(
+                    id="demo_la_05",
+                    question_type="简答题",
+                    subject_html="简述线性代数中实对称矩阵的两个核心正交性质，并说明其几何意义。",
+                    answer="① 实对称矩阵的特征值全部为实数；② 属于不同特征值的特征向量彼此正交，且必可正交对角化。",
+                    has_options=False,
+                    options=[],
+                    subject_name="线性代数演示库",
+                    chapter_name="特征值与二次型",
+                    analysis_html="几何上对应正交变换将二次型旋转至主轴坐标系，消去交叉项。",
+                    is_choice=False,
+                ),
+            ]
+            demo_note = NoteItem(
+                id="demo_note_01",
+                title="考前冲刺高频结论与易错点笔记",
+                source_type="md",
+                raw_text=(
+                    "# 考前核心要点汇总\n"
+                    "- 极限与导数：利用 f(0)=0 判定分段/比值极限处的导数定义。\n"
+                    "- 图遍历复杂度：邻接表为 O(n+e)，邻接矩阵为 O(n^2)。\n"
+                    "- TCP 拥塞控制：慢开始指数增长 -> ssthresh 门限转线性 -> 快重传触发快恢复。\n"
+                    "- 虚拟内存：FIFO 可能出现 Belady 异常，LRU 与 OPT 属于堆栈算法不会出现。"
+                ),
+                formulas=[
+                    "f'(0) = lim_{x->0} (f(x) - f(0)) / x",
+                    "T_DFS(邻接表) = O(n + e)",
+                ],
+                suggested_topic="考前核心要点",
+            )
+            pract = save_local_bank("知卷高数计算机 5 题演示库", "演示样题", demo_qs, bank_id="zhijuan_demo_5q")
+            self._ai_ws = offline_classify_and_fuse(demo_qs, [demo_note], title="知卷 5 题融合演示讲义")
+            self._ai_ws.source_label = "演示样题 + 课堂笔记"
+            self._ai_study_state = {
+                "quizPicks": {},
+                "selfMarks": {},
+                "wrongIds": [],
+                "explanations": {},
+                "studyMode": "quiz",
+            }
+            self._emit_ai_ws()
+            if target != "ai":
+                self.externalBanksLoaded.emit(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "sourceLabel": "演示样题",
+                            "practices": [{"id": pract.id, "lesson_name": pract.lesson_name, "practice_name": pract.practice_name, "question_count": pract.question_count, "json": pract.to_json()}],
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            return json.dumps({"ok": True, "questionCount": len(demo_qs), "topicCount": len(self._ai_ws.topics)}, ensure_ascii=False)
+        except Exception as e:
+            return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
 
     @Slot(result=str)
     def preprocessAiMaterials(self) -> str:
@@ -2622,6 +2819,7 @@ class DesktopBridge(QObject):
                 self._ai_ws.title = str(data["title"]).strip()
             if isinstance(data.get("topics"), list):
                 self._ai_ws.topics = [KnowledgeTopic.from_dict(t) for t in data["topics"]]
+            self._save_ai_state_file()
             # 静默更新状态，避免编辑考点文本框时反向触发整卡重绘造成失焦回弹
             return json.dumps({"ok": True, "topicCount": len(self._ai_ws.topics)}, ensure_ascii=False)
         except Exception as e:
@@ -2651,6 +2849,13 @@ class DesktopBridge(QObject):
             self._ai_ws.topics = []
         else:
             self._ai_ws = KnowledgeWorkspace()
+            self._ai_study_state = {
+                "quizPicks": {},
+                "selfMarks": {},
+                "wrongIds": [],
+                "explanations": {},
+                "studyMode": "study",
+            }
         self._emit_ai_ws()
         return json.dumps({"ok": True}, ensure_ascii=False)
 
@@ -2662,11 +2867,58 @@ class DesktopBridge(QObject):
                 self._ai_ws.topics = [KnowledgeTopic.from_dict(t) for t in body["topics"]]
             if body.get("title"):
                 self._ai_ws.title = str(body["title"]).strip()
+            self._save_ai_state_file()
+            ws_copy = copy.deepcopy(self._ai_ws)
+            filter_qids = body.get("questionIds")
+            if isinstance(filter_qids, list) and filter_qids:
+                allowed = {str(x) for x in filter_qids}
+                ws_copy.questions = [q for q in ws_copy.questions if q.id in allowed]
+                kept_topics = []
+                for tp in ws_copy.topics:
+                    tp.question_ids = [qid for qid in tp.question_ids if qid in allowed]
+                    if tp.question_ids:
+                        kept_topics.append(tp)
+                ws_copy.topics = kept_topics
+                if body.get("customTitle"):
+                    ws_copy.title = str(body["customTitle"]).strip()
         except Exception as e:
             self.aiExportDone.emit(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return
-        w = _AiExportWorker(copy.deepcopy(self._ai_ws), body)
-        w.done.connect(self.aiExportDone.emit)
+        w = _AiExportWorker(ws_copy, body)
+
+        def on_export_done(raw: str):
+            try:
+                res = json.loads(raw)
+                if res.get("ok"):
+                    ext_map = {
+                        ".pdf": ExportType.PDF,
+                        ".docx": ExportType.DOCX,
+                        ".xlsx": ExportType.XLSX,
+                        ".tsv": ExportType.ANKI,
+                        ".md": ExportType.MD,
+                        ".json": ExportType.JSON,
+                        ".zip": ExportType.ZIP,
+                        ".html": ExportType.MD,
+                    }
+                    src_tag = "错题本导出" if body.get("customTitle") else "AI 考点工坊"
+                    for item in res.get("files") or []:
+                        fpath = str(item.get("path") or "")
+                        if not fpath:
+                            continue
+                        etype = ext_map.get(Path(fpath).suffix.lower(), ExportType.MD)
+                        record_completed_export(
+                            etype,
+                            ws_copy.title or Path(fpath).stem,
+                            fpath,
+                            source_tag=src_tag,
+                            question_count=len(ws_copy.questions),
+                        )
+                    self.poll_state(force=True)
+            except Exception:
+                pass
+            self.aiExportDone.emit(raw)
+
+        w.done.connect(on_export_done)
         self._keep_worker(w)
 
     def handleDroppedPaths(self, paths: list[str], zone: str = "auto"):

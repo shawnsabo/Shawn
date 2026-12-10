@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -47,11 +49,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,22 +102,39 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private val NAV_TABS = listOf(
-    Triple(0, "01", "题库制版"),
+    Triple(0, "01", "题库导出"),
     Triple(1, "02", "AI 备考"),
-    Triple(2, "03", "审校日志"),
+    Triple(2, "03", "运行日志"),
     Triple(3, "04", "我的文件")
 )
 
 private val WIZARD_STEPS = listOf(
-    Triple(1, "01", "身份接入"),
-    Triple(2, "02", "课程遴选"),
-    Triple(3, "03", "版式付印")
+    Triple(1, "01", "选择来源"),
+    Triple(2, "02", "挑选课程"),
+    Triple(3, "03", "格式导出")
 )
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
     val state by vm.state.collectAsState()
     val navTabs = NAV_TABS
+    var confirmSignOut by remember { mutableStateOf(false) }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("确认断开登录") },
+            text = { Text("将退出当前融智云考账号会话，已抓取或导入的本地题库仍会保留。") },
+            confirmButton = {
+                TextButton(onClick = { confirmSignOut = false; vm.signOut() }) {
+                    Text("确认断开", color = CctrColors.AccentSeal)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) { Text("取消") }
+            }
+        )
+    }
 
     BackHandler(enabled = state.browserVisible || (state.activeTab == 0 && state.wizardStep > 1)) {
         when {
@@ -135,7 +157,8 @@ fun MainScreen(vm: MainViewModel) {
                     vm = vm,
                     state = state,
                     navTabs = navTabs,
-                    railWidth = if (isExpanded) 204.dp else 172.dp
+                    railWidth = if (isExpanded) 204.dp else 172.dp,
+                    onRequestSignOut = { confirmSignOut = true }
                 )
                 Box(
                     modifier = Modifier
@@ -166,7 +189,7 @@ fun MainScreen(vm: MainViewModel) {
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                AtelierPhoneTopBar(vm = vm, state = state)
+                AtelierPhoneTopBar(vm = vm, state = state, onRequestSignOut = { confirmSignOut = true })
                 if (state.activeTab == 0) {
                     AtelierStepperStrip(vm = vm, state = state, showSpec = false)
                 }
@@ -235,7 +258,8 @@ private fun AtelierTabletRail(
     vm: MainViewModel,
     state: MainUiState,
     navTabs: List<Triple<Int, String, String>>,
-    railWidth: Dp
+    railWidth: Dp,
+    onRequestSignOut: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -338,7 +362,7 @@ private fun AtelierTabletRail(
                             text = "断开当前会话",
                             fontSize = 11.sp,
                             color = CctrColors.InkSecondary,
-                            modifier = Modifier.clickable { vm.signOut() }
+                            modifier = Modifier.clickable { onRequestSignOut() }
                         )
                     }
                 }
@@ -369,7 +393,7 @@ private fun AtelierTabletRail(
 }
 
 @Composable
-private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState) {
+private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState, onRequestSignOut: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -421,7 +445,7 @@ private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState) {
                         text = "断开",
                         fontSize = 12.sp,
                         color = CctrColors.InkSecondary,
-                        modifier = Modifier.clickable { vm.signOut() }.padding(horizontal = 4.dp, vertical = 4.dp)
+                        modifier = Modifier.clickable { onRequestSignOut() }.padding(horizontal = 4.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -713,28 +737,54 @@ private fun AtelierSegmentedRow(
         shape = RoundedCornerShape(7.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            labels.forEachIndexed { idx, lbl ->
-                val sel = idx == selectedIndex
-                Surface(
-                    color = if (sel) CctrColors.BgSurface else Color.Transparent,
-                    border = if (sel) BorderStroke(1.dp, CctrColors.BorderHairline) else null,
-                    shape = RoundedCornerShape(5.dp),
-                    modifier = Modifier.weight(1f).height(34.dp).clickable { onSelect(idx) }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = lbl,
-                            fontSize = 12.sp,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (sel) CctrColors.InkPrimary else CctrColors.InkSecondary,
-                            maxLines = 1
-                        )
+        if (labels.size >= 4) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                labels.forEachIndexed { idx, lbl ->
+                    val sel = idx == selectedIndex
+                    Surface(
+                        color = if (sel) CctrColors.BgSurface else Color.Transparent,
+                        border = if (sel) BorderStroke(1.dp, CctrColors.BorderHairline) else null,
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.height(34.dp).clickable { onSelect(idx) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                            Text(
+                                text = lbl,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) CctrColors.InkPrimary else CctrColors.InkSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                labels.forEachIndexed { idx, lbl ->
+                    val sel = idx == selectedIndex
+                    Surface(
+                        color = if (sel) CctrColors.BgSurface else Color.Transparent,
+                        border = if (sel) BorderStroke(1.dp, CctrColors.BorderHairline) else null,
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.weight(1f).height(34.dp).clickable { onSelect(idx) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = lbl,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) CctrColors.InkPrimary else CctrColors.InkSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
         }
-
     }
 }
 
@@ -1009,6 +1059,10 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                 onSelect = { idx -> vm.setSourceTab(tabs[idx]) }
             )
 
+            LaunchedEffect(state.sourceTab) {
+                vm.ensureCaptchaIfNeeded()
+            }
+
             when (state.sourceTab) {
                 SourceTab.CCTR -> {
                     AtelierTextField(
@@ -1016,6 +1070,11 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                         onValueChange = vm::updateSchoolCode,
                         label = "学校代码",
                         placeholder = "例如 u101441"
+                    )
+                    Text(
+                        text = "提示：融智云考网址中 ?school= 后的字母数字即为学校代码。",
+                        fontSize = 11.sp,
+                        color = CctrColors.InkMuted
                     )
                     AtelierTextField(
                         value = state.username,
@@ -1240,6 +1299,11 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                         enabled = !state.importBusy,
                         loading = state.importBusy
                     )
+                    AtelierGhostButton(
+                        text = "✨ 免登录体验：载入 5 道演示样题",
+                        onClick = { vm.loadDemoSampleQuestions(openAiTab = false) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -1275,30 +1339,32 @@ private fun PracticePickerView(vm: MainViewModel, state: MainUiState, isTablet: 
         modifier = Modifier.widthIn(max = if (isTablet) 960.dp else 640.dp).fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             AtelierTextField(
                 value = state.practiceSearch,
                 onValueChange = vm::updatePracticeSearch,
                 label = "",
                 placeholder = "按课程名称、练习或教师筛选…",
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             )
-            AtelierGhostButton(
-                text = "+ 网页",
-                onClick = { vm.openPlatformBrowser("chaoxing") }
-            )
-            AtelierGhostButton(
-                text = "+ 文件",
-                onClick = { addFilePicker.launch(arrayOf("*/*")) }
-            )
-            AtelierGhostButton(
-                text = if (state.selectedPracticeIds.size == state.practices.size && state.practices.isNotEmpty()) "清空" else "全选",
-                onClick = { vm.toggleSelectAllPractices() }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AtelierGhostButton(
+                    text = "+ 网页",
+                    onClick = { vm.openPlatformBrowser("chaoxing") }
+                )
+                AtelierGhostButton(
+                    text = "+ 文件",
+                    onClick = { addFilePicker.launch(arrayOf("*/*")) }
+                )
+                AtelierGhostButton(
+                    text = if (state.selectedPracticeIds.size == state.practices.size && state.practices.isNotEmpty()) "清空" else "全选",
+                    onClick = { vm.toggleSelectAllPractices() }
+                )
+            }
         }
 
         LazyColumn(

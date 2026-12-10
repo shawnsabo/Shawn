@@ -22,6 +22,7 @@ class ExportType(str, Enum):
     ZIP = "zip"
     IMG = "img"
     XLSX = "xlsx"
+    DOCX = "docx"
     ANKI = "anki"
     MD = "md"
     JSON = "json"
@@ -129,6 +130,47 @@ def add_task(school_id: str, username: str, password: str,
              datetime.now().isoformat(), json.dumps(config, ensure_ascii=False), auth_key)
         )
         return int(cur.lastrowid)
+
+
+def record_completed_export(
+    export_type: ExportType,
+    title: str,
+    output_path: str,
+    source_tag: str = "AI 考点工坊",
+    question_count: int = 0,
+) -> int:
+    """将已完成的导出成稿（如 AI 考点工坊多格式产物）记入任务归档库，便于历史检索与二次复用。"""
+    clean_title = (title or "未命名讲义").strip() or "未命名讲义"
+    clean_tag = (source_tag or "AI 考点工坊").strip() or "AI 考点工坊"
+    practice_json = json.dumps(
+        {
+            "id": 0,
+            "courseid": "__local_bank__",
+            "practise_id": f"ai_{export_type.value}",
+            "teacher_id": clean_tag,
+            "lesson_name": clean_tag,
+            "practice_name": clean_title,
+            "teacher_name": clean_tag,
+            "finish_time": "",
+            "question_count": max(0, int(question_count or 0)),
+        },
+        ensure_ascii=False,
+    )
+    cfg = [{"practice": practice_json, "chapters": [], "question_types": []}]
+    now_iso = datetime.now().isoformat()
+    with _db() as conn:
+        cur = conn.execute(
+            "INSERT INTO tasks (school_id, username, password, status, export_type, create_time, config, auth_key, output_path) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("__ai_studio__", clean_tag, "", TaskStatus.SUCCESS.value, export_type.value, now_iso,
+             json.dumps(cfg, ensure_ascii=False), "", str(output_path or "")),
+        )
+        tid = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO logs (task_id, level, message, create_time) VALUES (?,?,?,?)",
+            (tid, LogLevel.INFO.value, f"✓ {clean_tag}导出成稿：{Path(output_path).name if output_path else clean_title}", now_iso),
+        )
+        return tid
 
 
 def update_task_status(task_id: int, status: TaskStatus):

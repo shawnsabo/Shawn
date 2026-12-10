@@ -28,10 +28,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +72,40 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
     var pastedReplyText by remember { mutableStateOf("") }
     var editTopicMode by remember { mutableStateOf(false) }
     var revealedOpenQids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmClearWs by remember { mutableStateOf(false) }
+    var confirmResetQuiz by remember { mutableStateOf(false) }
+    var showApiKey by remember { mutableStateOf(false) }
+
+    if (confirmClearWs) {
+        AlertDialog(
+            onDismissRequest = { confirmClearWs = false },
+            title = { Text("清空 AI 工作区") },
+            text = { Text("确定清除当前已载入的题库、课堂笔记和考点复习进度吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearWs = false
+                    revealedOpenQids = emptySet()
+                    vm.clearAiWorkspace()
+                }) { Text("确认清空", color = CctrColors.AccentSeal) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearWs = false }) { Text("取消") } }
+        )
+    }
+    if (confirmResetQuiz) {
+        AlertDialog(
+            onDismissRequest = { confirmResetQuiz = false },
+            title = { Text("重置自测进度") },
+            text = { Text("确定清空当前全部作答与错题记录吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmResetQuiz = false
+                    revealedOpenQids = emptySet()
+                    vm.resetQuizProgress()
+                }) { Text("确认重置", color = CctrColors.AccentSeal) }
+            },
+            dismissButton = { TextButton(onClick = { confirmResetQuiz = false }) { Text("取消") } }
+        )
+    }
 
     BackHandler(enabled = showManualNoteDialog || showPasteReplyBox || editTopicMode) {
         when {
@@ -93,9 +131,10 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             state.aiToast?.let { toast ->
+                val isErrToast = toast.startsWith("✗") || toast.contains("失败") || toast.contains("异常")
                 Surface(
-                    color = CctrColors.StatusOkSoft,
-                    border = BorderStroke(1.dp, CctrColors.StatusOk.copy(alpha = 0.4f)),
+                    color = if (isErrToast) CctrColors.AccentSealSoft else CctrColors.StatusOkSoft,
+                    border = BorderStroke(1.dp, (if (isErrToast) CctrColors.AccentSeal else CctrColors.StatusOk).copy(alpha = 0.4f)),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth().clickable { vm.clearAiToast() }
                 ) {
@@ -103,7 +142,7 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                         text = toast,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = CctrColors.StatusOk,
+                        color = if (isErrToast) CctrColors.AccentSeal else CctrColors.StatusOk,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                     )
                 }
@@ -120,8 +159,9 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                         materialPicker.launch(arrayOf("*/*"))
                     }
                     AiActionChip("+ 粘贴文字笔记") { showManualNoteDialog = !showManualNoteDialog }
+                    AiActionChip("✨ 体验 5 道演示样题") { vm.loadDemoSampleQuestions(openAiTab = true) }
                     if (state.aiQuestions.isNotEmpty() || state.aiNotes.isNotEmpty()) {
-                        AiActionChip("清空") { vm.clearAiWorkspace() }
+                        AiActionChip("清空") { confirmClearWs = true }
                     }
                 }
 
@@ -261,17 +301,20 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                     }
                 }
 
-                val modes = listOf("⚡ 本机秒速归类", "🚀 免打字跳豆包/千问", "🧠 局域网/云端 AI")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                val modes = listOf("⚡ 秒速归类", "🚀 豆包/千问", "🔑 云端/局域网")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
                     modes.forEachIndexed { idx, label ->
                         val sel = state.aiEngineMode == idx
                         Surface(
                             color = if (sel) CctrColors.StatusOkSoft else CctrColors.BgSheetSoft,
                             border = BorderStroke(1.dp, if (sel) CctrColors.StatusOk else CctrColors.BorderHairline),
                             shape = RoundedCornerShape(7.dp),
-                            modifier = Modifier.weight(1f).clickable { vm.setAiEngineMode(idx) }
+                            modifier = Modifier.clickable { vm.setAiEngineMode(idx) }
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 9.dp, horizontal = 12.dp)) {
                                 Text(
                                     text = label,
                                     fontSize = 11.5.sp,
@@ -377,6 +420,15 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                                 value = state.aiConfig.apiKey,
                                 onValueChange = { vm.updateAiConfig(state.aiConfig.copy(apiKey = it)) },
                                 label = { Text("API Key（局域网留空）", fontSize = 11.5.sp) },
+                                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    Text(
+                                        text = if (showApiKey) "隐藏" else "显示",
+                                        fontSize = 11.sp,
+                                        color = CctrColors.InkSecondary,
+                                        modifier = Modifier.clickable { showApiKey = !showApiKey }.padding(horizontal = 6.dp)
+                                    )
+                                },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -394,7 +446,12 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = CctrColors.StatusOk)
                 }
                 if (state.aiStatusMsg.isNotBlank()) {
-                    Text(state.aiStatusMsg, fontSize = 11.5.sp, color = CctrColors.InkSecondary)
+                    val isStatusErr = state.aiStatusMsg.startsWith("✗") || state.aiStatusMsg.contains("失败")
+                    Text(
+                        state.aiStatusMsg,
+                        fontSize = 11.5.sp,
+                        color = if (isStatusErr) CctrColors.AccentSeal else CctrColors.InkSecondary
+                    )
                 }
             }
 
@@ -409,38 +466,41 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                 val totalQs = state.aiQuestions.size
                 var judgedCount = 0
                 var correctCount = 0
+                val wrongQids = HashSet<String>()
                 state.aiQuestions.forEach { q ->
                     if (q.options.isNotEmpty()) {
                         val picked = state.aiQuizPicks[q.id]
                         if (picked != null) {
                             judgedCount++
                             val tr = q.options.mapIndexedNotNull { i, o -> if (o.isTrue) i else null }
-                            if (picked == tr) correctCount++
+                            if (picked == tr) correctCount++ else wrongQids += q.id
                         }
                     } else {
                         val mk = state.aiQuizSelfMarks[q.id]
                         if (mk != null) {
                             judgedCount++
-                            if (mk) correctCount++
+                            if (mk) correctCount++ else wrongQids += q.id
                         }
                     }
                 }
+                val visibleQuestions = if (state.aiWrongOnly) topicQuestions.filter { it.id in wrongQids } else topicQuestions
 
                 AiSectionCard(
                     title = "③ 考点精讲 · 原生刷题自测 · 私教答疑",
-                    badge = if (state.aiQuizMode) "已判分 $judgedCount/$totalQs · 正确 $correctCount" else "共 ${state.aiTopics.size} 考点 / $totalQs 题"
+                    badge = if (state.aiQuizMode) "已判分 $judgedCount/$totalQs · 正确 $correctCount · 错题 ${wrongQids.size}" else "共 ${state.aiTopics.size} 考点 / $totalQs 题"
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AiActionChip("📖 背题精讲", primary = !state.aiQuizMode) { vm.setAiQuizMode(false) }
-                            AiActionChip("✍️ 刷题自测", primary = state.aiQuizMode) { vm.setAiQuizMode(true) }
-                            if (state.aiQuizMode && judgedCount > 0) {
-                                AiActionChip("重置判分") { vm.resetQuizProgress() }
-                            }
+                        AiActionChip("📖 背题精讲", primary = !state.aiQuizMode) { vm.setAiQuizMode(false) }
+                        AiActionChip("✍️ 刷题自测", primary = state.aiQuizMode) { vm.setAiQuizMode(true) }
+                        AiActionChip("只刷错题 (${wrongQids.size})", primary = state.aiWrongOnly) {
+                            vm.setAiWrongOnly(!state.aiWrongOnly)
+                        }
+                        if (state.aiQuizMode && judgedCount > 0) {
+                            AiActionChip("重置判分") { confirmResetQuiz = true }
                         }
                         AiActionChip("+ 新增考点") { vm.addCustomAiTopic() }
                     }
@@ -557,24 +617,36 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                     }
 
                     // 配套真题与原生交互判分 + AI 讲题
-                    topicQuestions.forEachIndexed { qIdx, q ->
-                        TopicQuestionCard(
-                            qIdx = qIdx,
-                            q = q,
-                            quizMode = state.aiQuizMode,
-                            picked = state.aiQuizPicks[q.id],
-                            multiDraft = state.aiQuizMultiDraft[q.id].orEmpty(),
-                            selfMark = state.aiQuizSelfMarks[q.id],
-                            revealedOpen = q.id in revealedOpenQids,
-                            explanation = state.aiExplanations[q.id],
-                            followUpDraft = followUpDrafts[q.id].orEmpty(),
-                            onFollowUpDraftChange = { followUpDrafts = followUpDrafts + (q.id to it) },
-                            onPickOpt = { oi, isMulti -> vm.pickQuizOption(q.id, oi, isMulti) },
-                            onConfirmMulti = { vm.confirmMultiQuiz(q.id) },
-                            onRevealOpen = { revealedOpenQids = revealedOpenQids + q.id },
-                            onMarkOpen = { ok -> vm.markOpenQuizQuestion(q.id, ok) },
-                            onExplain = { fu -> vm.explainQuestionWithTutor(q.id, fu) }
+                    if (visibleQuestions.isEmpty()) {
+                        Text(
+                            text = if (state.aiWrongOnly) "本考点下暂无错题记录。" else "本考点下暂无题目。",
+                            fontSize = 12.sp,
+                            color = CctrColors.InkMuted
                         )
+                    } else {
+                        visibleQuestions.forEachIndexed { qIdx, q ->
+                            TopicQuestionCard(
+                                qIdx = qIdx,
+                                q = q,
+                                quizMode = state.aiQuizMode,
+                                picked = state.aiQuizPicks[q.id],
+                                multiDraft = state.aiQuizMultiDraft[q.id].orEmpty(),
+                                selfMark = state.aiQuizSelfMarks[q.id],
+                                revealedOpen = q.id in revealedOpenQids,
+                                explanation = state.aiExplanations[q.id],
+                                followUpDraft = followUpDrafts[q.id].orEmpty(),
+                                onFollowUpDraftChange = { followUpDrafts = followUpDrafts + (q.id to it) },
+                                onPickOpt = { oi, isMulti -> vm.pickQuizOption(q.id, oi, isMulti) },
+                                onConfirmMulti = { vm.confirmMultiQuiz(q.id) },
+                                onRevealOpen = { revealedOpenQids = revealedOpenQids + q.id },
+                                onMarkOpen = { ok -> vm.markOpenQuizQuestion(q.id, ok) },
+                                onRedo = {
+                                    revealedOpenQids = revealedOpenQids - q.id
+                                    vm.resetSingleQuestionQuiz(q.id)
+                                },
+                                onExplain = { fu -> vm.explainQuestionWithTutor(q.id, fu) }
+                            )
+                        }
                     }
                 }
 
@@ -631,9 +703,11 @@ private fun TopicQuestionCard(
     onConfirmMulti: () -> Unit,
     onRevealOpen: () -> Unit,
     onMarkOpen: (Boolean) -> Unit,
+    onRedo: () -> Unit,
     onExplain: (String) -> Unit
 ) {
     val isMulti = q.questionType.contains("多选") || q.questionType.contains("不定项") || q.options.count { it.isTrue } > 1
+    val answered = (q.options.isNotEmpty() && picked != null) || (q.options.isEmpty() && selfMark != null)
     val showAns = !quizMode || picked != null || selfMark != null || (q.options.isEmpty() && revealedOpen)
 
     Surface(
@@ -655,7 +729,12 @@ private fun TopicQuestionCard(
                     fontWeight = FontWeight.Bold,
                     color = CctrColors.StatusOk
                 )
-                AiActionChip("✨ AI 讲透") { onExplain("") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (quizMode && answered) {
+                        AiActionChip("↻ 重做") { onRedo() }
+                    }
+                    AiActionChip("✨ AI 讲透") { onExplain("") }
+                }
             }
 
             Text(
@@ -680,6 +759,11 @@ private fun TopicQuestionCard(
                     quizMode && !showAns && isSelectedDraft -> CctrColors.InkPrimary
                     else -> CctrColors.BorderHairline
                 }
+                val markTag = when {
+                    showAns && opt.isTrue -> " ✓"
+                    showAns && isPicked && !opt.isTrue -> " ✗"
+                    else -> ""
+                }
                 Surface(
                     color = bg,
                     border = BorderStroke(1.dp, borderCol),
@@ -689,7 +773,7 @@ private fun TopicQuestionCard(
                         .clickable(enabled = quizMode && picked == null) { onPickOpt(oIdx, isMulti) }
                 ) {
                     Text(
-                        text = "${'A' + oIdx}. ${AiKnowledgeEngine.prettifyMathText(FormatConverter.htmlToPlainText(opt.html))}",
+                        text = "${'A' + oIdx}. ${AiKnowledgeEngine.prettifyMathText(FormatConverter.htmlToPlainText(opt.html))}$markTag",
                         fontSize = 12.5.sp,
                         color = CctrColors.InkPrimary,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)

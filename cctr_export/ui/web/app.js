@@ -30,21 +30,32 @@ const Store = {
   selectedBuiltinModel: '',
   aiExplanations: {},
   aiEditMode: false,
+  aiStudyMode: 'study',
+  aiWrongOnly: false,
+  aiQuizPicks: {},
+  aiQuizMultiDraft: {},
+  aiWrongIds: [],
+  aiSelfMarks: {},
+  aiRevealedOpen: {},
+  advAiVisible: false,
+  builtinDlStartMs: 0,
+  builtinDlLastPct: 0,
   aiWorkspace: { title: '考点智能融合复习讲义', source_label: '', questionCount: 0, questions: [], notes: [], topics: [] },
   activeAiTopicIdx: 0,
   aiExportFiles: [],
 };
 
 const VIEW_META = {
-  home: { title: '首页概览', sub: '工作台总览 · 题库抓取与 AI 考点融合' },
+  home: { title: '首页概览', sub: '工作台总览 · 题库抓取与 AI 智能复习' },
   workspace: { title: '题库与制版', sub: '多平台题库抓取 · A4 排版与格式互转' },
-  plugins: { title: 'AI 考点工坊', sub: '课堂板书/讲义融合 · 知识点+接题重构' },
-  history: { title: '成品归档库', sub: '全部导出文档管理 · 检索与一键直达 AI 工坊' },
+  plugins: { title: 'AI 智能复习', sub: '笔记与题库融合 · 背题自测与错题精讲' },
+  history: { title: '我的文件', sub: '全部导出成稿管理 · 检索与一键直达 AI 复习' },
   logs: { title: '运行诊断与日志', sub: '完整性校验 · 图片预内联与内核调度记录' },
 };
 
 const FMT_NAMES = {
   pdf: 'A4 PDF',
+  docx: 'Word (.docx)',
   zip: '分类 ZIP',
   img: 'PNG 图包',
   xlsx: 'Excel 刷题表',
@@ -124,13 +135,74 @@ function renderMarkdownLite(md) {
   return blocks.join('');
 }
 
-function showToast(msg) {
+function friendlyError(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '操作未完成，请稍后重试';
+  if (/ConnectionError|Max retries|NameResolutionError|Failed to establish|ECONNREFUSED/i.test(s)) {
+    return '无法连接到目标服务器或本地 AI 服务，请检查网络或服务是否已开启';
+  }
+  if (/timed out|ReadTimeout|ConnectTimeout/i.test(s)) {
+    return '请求响应超时（可能题目较多或网络偏慢），请重试或减小单批处理数量';
+  }
+  if (/401|Unauthorized|invalid.*key|InvalidApiKey/i.test(s)) {
+    return '认证失效或 API Key 无效，请重新登录或检查密钥配置';
+  }
+  if (/No space left|Disk full|磁盘可用空间不足/i.test(s)) {
+    return s.includes('磁盘') ? s : '磁盘剩余空间不足，请先清理空间后重试';
+  }
+  if (/captcha|验证码/i.test(s)) {
+    return s.length < 60 ? s : '图形验证码校验未通过，请点击验证码图片刷新后重新输入';
+  }
+  return s;
+}
+
+function showToast(msg, level) {
   const t = qs('toast');
   if (!t) return;
-  t.textContent = msg;
+  const text = level === 'error' ? friendlyError(msg) : String(msg || '');
+  const isErr = level === 'error' || text.startsWith('✗') || text.includes('失败') || text.includes('异常');
+  t.textContent = text;
+  t.classList.toggle('err', isErr);
   t.classList.add('show');
+  t.onclick = () => t.classList.remove('show');
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  window._toastTimer = setTimeout(() => t.classList.remove('show'), isErr ? 6000 : 3200);
+}
+
+let _studySaveTimer = null;
+function schedulePersistStudyState() {
+  clearTimeout(_studySaveTimer);
+  _studySaveTimer = setTimeout(() => {
+    if (!Store.bridge || !Store.bridge.saveAiStudyState) return;
+    const compactExp = {};
+    Object.entries(Store.aiExplanations || {}).forEach(([k, v]) => {
+      if (v && !v.loading) {
+        compactExp[k] = { text: v.text || '', history: v.history || [] };
+      }
+    });
+    Store.bridge.saveAiStudyState(JSON.stringify({
+      quizPicks: Store.aiQuizPicks || {},
+      selfMarks: Store.aiSelfMarks || {},
+      wrongIds: Store.aiWrongIds || [],
+      explanations: compactExp,
+      studyMode: Store.aiStudyMode || 'study',
+    }));
+  }, 300);
+}
+
+function isChoiceCorrect(q, picked) {
+  if (!Array.isArray(picked) || !picked.length || !Array.isArray(q.options_preview)) return false;
+  const expected = q.options_preview.map((o, i) => (o.is_true ? i : -1)).filter(i => i >= 0);
+  if (!expected.length || expected.length !== picked.length) return false;
+  const pSet = new Set(picked);
+  return expected.every(i => pSet.has(i));
+}
+
+function markWrongState(qid, isWrong) {
+  const cur = new Set(Store.aiWrongIds || []);
+  if (isWrong) cur.add(qid);
+  else cur.delete(qid);
+  Store.aiWrongIds = Array.from(cur);
 }
 
 function shortPathLabel(p) {
@@ -358,7 +430,7 @@ function renderPracticeGrid() {
       const sel = Store.selectedIds.has(String(p.id));
       const cnt = p.question_count != null ? `${p.question_count} 题` : '待核';
       return `
-        <div class="course-card ${sel ? 'selected' : ''}" data-action="toggle-practice" data-pid="${escapeHtml(p.id)}">
+        <div class="course-card ${sel ? 'selected' : ''}" role="button" tabindex="0" data-action="toggle-practice" data-pid="${escapeHtml(p.id)}">
           <div class="sq-check"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></div>
           <div class="course-body">
             <div class="course-top">
@@ -632,7 +704,7 @@ function renderKernelModalList() {
       ? `<span class="mono" style="color:var(--jade);font-weight:600;">就绪${info.version ? ' · ' + escapeHtml(info.version) : ''}</span>`
       : `<span class="mono" style="color:var(--amber);font-weight:600;">未安装${info.can_download ? '（可下载）' : ''}</span>`;
     return `
-      <div class="kernel-item ${pref === l.key ? 'active' : ''}" data-action="select-kernel" data-kind="${escapeHtml(l.key)}">
+      <div class="kernel-item ${pref === l.key ? 'active' : ''}" role="button" tabindex="0" data-action="select-kernel" data-kind="${escapeHtml(l.key)}">
         <div>
           <div style="font-weight:600;font-size:12.5px;">${escapeHtml(l.label)}</div>
           <div class="mono" style="font-size:11px;color:var(--ink-3);margin-top:2px;">${escapeHtml(info.path || info.source || '')}</div>
@@ -667,6 +739,20 @@ function initAiPluginUI(state) {
   if (state.builtinAi) {
     applyBuiltinAiStatus(state.builtinAi);
   }
+  if (state.aiStudyState && typeof state.aiStudyState === 'object') {
+    const ss = state.aiStudyState;
+    Store.aiQuizPicks = ss.quizPicks || {};
+    Store.aiSelfMarks = ss.selfMarks || {};
+    Store.aiWrongIds = Array.isArray(ss.wrongIds) ? ss.wrongIds : [];
+    Store.aiStudyMode = ss.studyMode === 'quiz' ? 'quiz' : 'study';
+    const restoredExp = {};
+    Object.entries(ss.explanations || {}).forEach(([k, v]) => {
+      if (v && (v.text || (v.history && v.history.length))) {
+        restoredExp[k] = { loading: false, text: v.text || '', history: v.history || [] };
+      }
+    });
+    Store.aiExplanations = restoredExp;
+  }
   switchAiMode(Store.aiMode || 'builtin');
   if (state.aiWorkspace) {
     Store.aiWorkspace = state.aiWorkspace;
@@ -697,7 +783,8 @@ function renderBuiltinAiUI() {
 
   if (hwBadge) {
     const gpuTxt = hw.has_gpu ? `GPU (${hw.gpu_name || 'Vulkan'})` : `${hw.cpu_count || 4}核 CPU`;
-    hwBadge.textContent = `${hw.ram_gb || 8}GB 内存 · ${gpuTxt}`;
+    const diskTxt = st.freeDiskGb != null ? ` · 可用磁盘 ${Number(st.freeDiskGb).toFixed(1)}G` : '';
+    hwBadge.textContent = `${hw.ram_gb || 8}GB 内存 · ${gpuTxt}${diskTxt}`;
   }
   if (pill) {
     if (st.running) {
@@ -714,20 +801,30 @@ function renderBuiltinAiUI() {
   if (stopBtn) stopBtn.style.display = st.running ? 'inline-flex' : 'none';
 
   if (cards) {
+    const sysRam = Number(hw.ram_gb || 0);
     cards.innerHTML = (st.models || []).map(m => {
       const isSel = m.key === selKey;
-      const badgeCls = m.ready ? 'ready' : (m.recommended ? 'rec' : '');
-      const badgeTxt = m.ready ? '✓ 已就绪' : (m.recommended ? '★ 匹配本机' : escapeHtml(m.badge || ''));
+      const ramTight = sysRam > 0 && Number(m.ram_gb || 0) > sysRam;
+      const hasPartial = !m.ready && Number(m.partialMb || 0) > 0;
+      const badgeCls = m.ready ? 'ready' : (hasPartial ? 'warn' : (m.recommended ? 'rec' : ''));
+      const badgeTxt = m.ready ? '✓ 已就绪' : (hasPartial ? `已缓存 ${Math.round(m.partialMb)}MB` : (m.recommended ? '★ 匹配本机' : escapeHtml(m.badge || '')));
+      const sizeStr = m.size_mb >= 1000 ? (m.size_mb / 1024).toFixed(1) + ' GB' : m.size_mb + ' MB';
+      const delHtml = (m.ready || hasPartial)
+        ? `<button type="button" class="ai-model-del-btn" data-action="delete-builtin-model" data-model-key="${escapeHtml(m.key)}" title="删除本地模型释放空间">删除</button>`
+        : '';
       return `
-        <button type="button" class="ai-model-card ${isSel ? 'selected' : ''}" data-action="select-builtin-model" data-model-key="${escapeHtml(m.key)}">
+        <div class="ai-model-card ${isSel ? 'selected' : ''}" role="button" tabindex="0" data-action="select-builtin-model" data-model-key="${escapeHtml(m.key)}">
           <div class="ai-model-top">
             <span class="ai-model-badge ${badgeCls}">${badgeTxt}</span>
             ${m.vision ? '<span style="color:var(--jade);font-weight:600;">📷 识板书</span>' : ''}
           </div>
           <strong>${escapeHtml(m.label)}</strong>
           <span class="m-desc">${escapeHtml(m.desc || '')}</span>
-          <div class="ai-model-meta">${m.size_mb >= 1000 ? (m.size_mb / 1024).toFixed(1) + ' GB' : m.size_mb + ' MB'} · 约需 ${m.ram_gb}G 内存</div>
-        </button>`;
+          <div class="ai-model-meta">
+            <span>${sizeStr} · 约需 ${m.ram_gb}G 内存${ramTight ? ' <span style="color:var(--amber);font-weight:700;">(内存偏紧)</span>' : ''}</span>
+            ${delHtml}
+          </div>
+        </div>`;
     }).join('');
   }
 
@@ -764,6 +861,14 @@ function saveAiConfigDraft() {
 
 function switchAiMode(mode) {
   Store.aiMode = mode;
+  if (mode === 'cli' || mode === 'api') Store.advAiVisible = true;
+  const grid = qs('aiModeGrid');
+  if (grid) {
+    grid.classList.toggle('show-adv', !!Store.advAiVisible);
+    grid.querySelectorAll('.ai-mode-card.adv-mode').forEach(el => el.classList.toggle('adv-hidden', !Store.advAiVisible));
+  }
+  const tog = qs('toggleAdvAiBtn');
+  if (tog) tog.textContent = Store.advAiVisible ? '收起高级接入（CLI / Ollama / API）▴' : '更多高级接入（本机 CLI / Ollama / API Key）▾';
   document.querySelectorAll('.ai-mode-card').forEach(el => el.classList.toggle('active', el.dataset.mode === mode));
   if (qs('aiModePaneBuiltin')) qs('aiModePaneBuiltin').style.display = mode === 'builtin' ? 'block' : 'none';
   if (qs('aiModePaneWeb')) qs('aiModePaneWeb').style.display = mode === 'web' ? 'block' : 'none';
@@ -897,7 +1002,7 @@ function renderAiWorkspace() {
 function renderAiTopicListOnly() {
   const topics = Store.aiWorkspace.topics || [];
   qs('aiTopicList').innerHTML = topics.map((tp, idx) => `
-    <div class="ai-topic-node ${idx === Store.activeAiTopicIdx ? 'active' : ''}" data-action="select-topic" data-idx="${idx}">
+    <div class="ai-topic-node ${idx === Store.activeAiTopicIdx ? 'active' : ''}" role="button" tabindex="0" data-action="select-topic" data-idx="${idx}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
         <span style="font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${idx + 1}. ${escapeHtml(tp.name)}</span>
         <span class="imp-badge ${escapeHtml(tp.importance)}">${escapeHtml(tp.importance)}</span>
@@ -913,9 +1018,14 @@ function renderTopicInspector() {
   const tp = topics[Store.activeAiTopicIdx];
   if (!tp) { box.innerHTML = ''; return; }
   const qById = Object.fromEntries((Store.aiWorkspace.questions || []).map(q => [q.id, q]));
+  const wrongSet = new Set(Store.aiWrongIds || []);
+  const wrongCount = wrongSet.size;
+  const isQuiz = Store.aiStudyMode === 'quiz';
   const topicOpts = topics.map((t, i) => `<option value="${i}" ${i === Store.activeAiTopicIdx ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('');
 
-  const qsHtml = (tp.question_ids || []).map((qid, i) => {
+  const displayQids = (tp.question_ids || []).filter(qid => !Store.aiWrongOnly || wrongSet.has(qid));
+
+  const qsHtml = displayQids.map((qid, i) => {
     const q = qById[qid];
     if (!q) return '';
     const exp = Store.aiExplanations[qid];
@@ -930,7 +1040,7 @@ function renderTopicInspector() {
       <div class="ai-explain-box">
         ${turnsHtml}
         ${exp.loading ? '<div class="mono" style="color:var(--ink-2);">✨ AI 助教正在结合考点笔记整理大白话精讲…</div>' : `
-          <div style="font-size:11px;font-weight:700;color:var(--btn-bg);margin-bottom:4px;">✨ AI 助教精讲</div>
+          <div style="font-size:11.5px;font-weight:700;color:var(--btn-bg);margin-bottom:4px;">✨ AI 助教精讲</div>
           <div class="ai-explain-body md-rich">${renderMarkdownLite(exp.text || '')}</div>
           <div class="ai-followup-row">
             <input class="input" data-followup-qid="${escapeHtml(qid)}" placeholder="还有哪里没听懂？直接追问，按回车或点右侧追问…" style="height:30px;font-size:12px;">
@@ -938,19 +1048,62 @@ function renderTopicInspector() {
           </div>
         `}
       </div>` : '';
-    const optsRow = (q.options_preview && q.options_preview.length)
-      ? `<div class="ai-q-opts">${q.options_preview.map(o => `<span class="ai-q-opt ${o.is_true ? 'ok' : ''}">${escapeHtml(o.label)}. ${escapeHtml(prettifyMathJs(o.text))}</span>`).join('')}</div>`
+
+    const hasOpts = Array.isArray(q.options_preview) && q.options_preview.length > 0;
+    const isMulti = hasOpts && ((q.question_type || '').includes('多选') || (q.question_type || '').includes('不定项') || q.options_preview.filter(o => o.is_true).length > 1);
+    const picked = Store.aiQuizPicks[qid];
+    const multiDraft = Store.aiQuizMultiDraft[qid] || [];
+    const selfMark = Store.aiSelfMarks[qid];
+    const openRevealed = !!Store.aiRevealedOpen[qid];
+    const showAns = !isQuiz || (hasOpts && Array.isArray(picked)) || (!hasOpts && (selfMark !== undefined || openRevealed));
+    const answered = (hasOpts && Array.isArray(picked)) || (!hasOpts && selfMark !== undefined);
+
+    let optsRow = '';
+    if (hasOpts) {
+      if (isQuiz) {
+        optsRow = `<div class="quiz-opt-list">${q.options_preview.map((o, oi) => {
+          const isPicked = Array.isArray(picked) && picked.includes(oi);
+          const isDraft = !Array.isArray(picked) && multiDraft.includes(oi);
+          let cls = '';
+          let badge = '';
+          if (showAns) {
+            if (o.is_true) { cls = 'correct'; badge = '✓ 正确'; }
+            else if (isPicked) { cls = 'wrong'; badge = '✗ 误选'; }
+          } else if (isDraft) {
+            cls = 'picked-multi'; badge = '已勾';
+          }
+          return `<button type="button" class="quiz-opt-btn ${cls}" ${Array.isArray(picked) ? 'disabled' : ''} data-action="pick-quiz-opt" data-qid="${escapeHtml(qid)}" data-oi="${oi}" data-multi="${isMulti ? '1' : '0'}"><span>${escapeHtml(o.label)}. ${escapeHtml(prettifyMathJs(o.text))}</span><span style="font-size:11px;flex-shrink:0;">${badge}</span></button>`;
+        }).join('')}</div>`;
+        if (isMulti && !Array.isArray(picked)) {
+          optsRow += `<div style="margin-top:6px;"><button type="button" class="btn btn-carbon" style="height:28px;padding:0 12px;font-size:11.5px;" data-action="confirm-multi-quiz" data-qid="${escapeHtml(qid)}">确认多选答案</button></div>`;
+        }
+      } else {
+        optsRow = `<div class="ai-q-opts">${q.options_preview.map(o => `<span class="ai-q-opt ${o.is_true ? 'ok' : ''}">${escapeHtml(o.label)}. ${escapeHtml(prettifyMathJs(o.text))}</span>`).join('')}</div>`;
+      }
+    } else if (isQuiz && selfMark === undefined) {
+      if (!openRevealed) {
+        optsRow = `<div style="margin-top:6px;"><button type="button" class="btn btn-carbon" style="height:28px;padding:0 12px;font-size:11.5px;" data-action="reveal-open-q" data-qid="${escapeHtml(qid)}">👁 查看参考答案</button></div>`;
+      } else {
+        optsRow = `<div style="display:flex;gap:8px;margin-top:6px;"><button type="button" class="btn btn-carbon" style="height:28px;padding:0 12px;font-size:11.5px;" data-action="mark-open-q" data-qid="${escapeHtml(qid)}" data-ok="1">✅ 已掌握</button><button type="button" class="btn btn-outline" style="height:28px;padding:0 12px;font-size:11.5px;color:var(--vermilion);" data-action="mark-open-q" data-qid="${escapeHtml(qid)}" data-ok="0">❌ 记入错题本</button></div>`;
+      }
+    }
+
+    const wrongBadge = wrongSet.has(qid) ? '<span style="color:var(--vermilion);font-weight:700;margin-left:6px;">[错题]</span>' : '';
+    const redoBtn = (isQuiz && answered)
+      ? `<button type="button" class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11px;" data-action="redo-question" data-qid="${escapeHtml(qid)}">↻ 重做</button>`
       : '';
+
     return `
       <div class="ai-q-row" style="flex-direction:column;align-items:stretch;">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
           <div style="min-width:0;flex:1;">
-            <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px;">#${i + 1} · ${escapeHtml(q.question_type)} · ${escapeHtml(q.id)}</div>
+            <div style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px;">#${i + 1} · ${escapeHtml(q.question_type)} · ${escapeHtml(q.id)}${wrongBadge}</div>
             <div style="font-size:12.5px;">${escapeHtml(prettifyMathJs(q.stem_preview))}</div>
             ${optsRow}
-            ${q.answer_preview ? `<div style="font-size:11.5px;color:var(--jade);margin-top:3px;font-weight:600;">答：${escapeHtml(prettifyMathJs(q.answer_preview))}${q.analysis_preview ? `<span style="color:var(--ink-3);font-weight:400;"> · ${escapeHtml(prettifyMathJs(q.analysis_preview))}</span>` : ''}</div>` : ''}
+            ${showAns && q.answer_preview ? `<div style="font-size:11.5px;color:var(--jade);margin-top:5px;font-weight:600;">答：${escapeHtml(prettifyMathJs(q.answer_preview))}${q.analysis_preview ? `<span style="color:var(--ink-3);font-weight:400;"> · ${escapeHtml(prettifyMathJs(q.analysis_preview))}</span>` : ''}</div>` : ''}
           </div>
-          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+          <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+            ${redoBtn}
             <button type="button" class="btn btn-outline" style="height:28px;padding:0 9px;font-size:11px;" data-action="explain-question" data-qid="${escapeHtml(qid)}">✨ AI 讲透</button>
             <select class="select" data-move-qid="${escapeHtml(qid)}" style="width:120px;height:28px;font-size:11px;padding:0 6px;" title="移动到其他考点">
               ${topicOpts}
@@ -960,7 +1113,7 @@ function renderTopicInspector() {
         ${expHtml}
       </div>
     `;
-  }).join('') || '<div style="font-size:12px;color:var(--ink-3);padding:8px 0;">该考点下暂无题目，可从其他考点调入。</div>';
+  }).join('') || `<div style="font-size:12px;color:var(--ink-3);padding:8px 0;">${Store.aiWrongOnly ? '本考点下暂无错题记录。' : '该考点下暂无题目，可从其他考点调入。'}</div>`;
 
   const summaryBlock = Store.aiEditMode
     ? `<label class="sec-label" style="margin-top:4px;">融合笔记精要</label>
@@ -985,7 +1138,18 @@ function renderTopicInspector() {
       </div>
     </div>
     ${summaryBlock}
-    <label class="sec-label" style="margin-top:10px;">紧接配套真题（${(tp.question_ids || []).length} 题 · 点「✨ AI 讲透」可大白话讲解与追问）</label>
+    <div class="study-bar">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="f-pill ${!isQuiz ? 'active' : ''}" data-action="set-study-mode" data-mode="study">📖 背题精讲</button>
+        <button type="button" class="f-pill ${isQuiz ? 'active' : ''}" data-action="set-study-mode" data-mode="quiz">✍️ 隐藏答案自测</button>
+        <button type="button" class="f-pill ${Store.aiWrongOnly ? 'active' : ''}" data-action="toggle-wrong-only">只看错题 (${wrongCount})</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        ${wrongCount ? `<button type="button" class="btn btn-outline" style="height:28px;padding:0 10px;font-size:11.5px;color:var(--vermilion);border-color:var(--vermilion-line);" data-action="export-wrong-book">📥 导出错题本 (${wrongCount})</button>` : ''}
+        ${(Object.keys(Store.aiQuizPicks).length || Object.keys(Store.aiSelfMarks).length) ? `<button type="button" class="btn btn-text" style="height:28px;font-size:11.5px;" data-action="reset-quiz">重置自测</button>` : ''}
+      </div>
+    </div>
+    <label class="sec-label" style="margin-top:4px;">配套真题（${displayQids.length} 题 · 点「✨ AI 讲透」可大白话讲解与追问）</label>
     <div>${qsHtml}</div>
   `;
 }
@@ -1239,11 +1403,152 @@ function bindGlobalUIEvents() {
         if (window.confirm('确定清空当前 AI 工坊中的所有题库、笔记和考点整理进度吗？')) {
           Store.aiExplanations = {};
           Store.aiExportFiles = [];
+          Store.aiQuizPicks = {};
+          Store.aiQuizMultiDraft = {};
+          Store.aiWrongIds = [];
+          Store.aiSelfMarks = {};
+          Store.aiRevealedOpen = {};
+          Store.aiWrongOnly = false;
           if (qs('aiExportResults')) qs('aiExportResults').innerHTML = '';
           if (qs('aiCopyResultBar')) qs('aiCopyResultBar').style.display = 'none';
           Store.bridge && Store.bridge.clearAiWorkspace('all', () => showToast('已清空当前 AI 工坊工作区'));
         }
         break;
+      case 'load-demo-samples': {
+        const tgt = actEl.dataset.demoTarget || 'ai';
+        Store.bridge && Store.bridge.loadDemoSampleQuestions && Store.bridge.loadDemoSampleQuestions(tgt, raw => {
+          const r = JSON.parse(raw);
+          if (!r.ok) return showToast(r.error || '载入演示样题失败', 'error');
+          Store.aiStudyMode = 'quiz';
+          Store.aiQuizPicks = {};
+          Store.aiSelfMarks = {};
+          Store.aiWrongIds = [];
+          Store.aiRevealedOpen = {};
+          if (tgt === 'ai') switchView('plugins');
+          showToast(`✨ 已载入 ${r.questionCount} 道高频演示样题与笔记，可直接自测或导出！`);
+        });
+        break;
+      }
+      case 'toggle-adv-ai':
+        Store.advAiVisible = !Store.advAiVisible;
+        switchAiMode(Store.aiMode || 'builtin');
+        break;
+      case 'delete-builtin-model': {
+        e.stopPropagation();
+        const mk = actEl.dataset.modelKey || '';
+        const st = Store.builtinAi || {};
+        const mod = (st.models || []).find(x => x.key === mk);
+        if (mk && Store.bridge && Store.bridge.deleteBuiltinAiModel && window.confirm(`确定删除本地模型「${mod ? mod.label : mk}」并释放磁盘空间吗？`)) {
+          Store.bridge.deleteBuiltinAiModel(mk, raw => {
+            const r = JSON.parse(raw);
+            showToast(r.ok ? '已清理模型文件，释放本地存储空间' : (r.error || '删除模型失败'), r.ok ? 'info' : 'error');
+          });
+        }
+        break;
+      }
+      case 'set-study-mode':
+        Store.aiStudyMode = actEl.dataset.mode === 'quiz' ? 'quiz' : 'study';
+        schedulePersistStudyState();
+        renderTopicInspector();
+        break;
+      case 'toggle-wrong-only':
+        Store.aiWrongOnly = !Store.aiWrongOnly;
+        renderTopicInspector();
+        break;
+      case 'reset-quiz':
+        if (window.confirm('确定清空当前所有自测作答与错题标记吗？')) {
+          Store.aiQuizPicks = {};
+          Store.aiQuizMultiDraft = {};
+          Store.aiWrongIds = [];
+          Store.aiSelfMarks = {};
+          Store.aiRevealedOpen = {};
+          Store.aiWrongOnly = false;
+          schedulePersistStudyState();
+          renderTopicInspector();
+          showToast('已重置自测进度');
+        }
+        break;
+      case 'pick-quiz-opt': {
+        const qid = actEl.dataset.qid || '';
+        const oi = Number(actEl.dataset.oi);
+        const isMulti = actEl.dataset.multi === '1';
+        const q = (Store.aiWorkspace.questions || []).find(x => x.id === qid);
+        if (!q || Array.isArray(Store.aiQuizPicks[qid])) break;
+        if (!isMulti) {
+          Store.aiQuizPicks[qid] = [oi];
+          markWrongState(qid, !isChoiceCorrect(q, [oi]));
+        } else {
+          const cur = new Set(Store.aiQuizMultiDraft[qid] || []);
+          if (cur.has(oi)) cur.delete(oi); else cur.add(oi);
+          Store.aiQuizMultiDraft[qid] = Array.from(cur).sort((a, b) => a - b);
+        }
+        schedulePersistStudyState();
+        renderTopicInspector();
+        break;
+      }
+      case 'confirm-multi-quiz': {
+        const qid = actEl.dataset.qid || '';
+        const draft = Store.aiQuizMultiDraft[qid] || [];
+        if (!draft.length) return showToast('请先至少勾选一个选项');
+        const q = (Store.aiWorkspace.questions || []).find(x => x.id === qid);
+        Store.aiQuizPicks[qid] = [...draft].sort((a, b) => a - b);
+        if (q) markWrongState(qid, !isChoiceCorrect(q, Store.aiQuizPicks[qid]));
+        schedulePersistStudyState();
+        renderTopicInspector();
+        break;
+      }
+      case 'reveal-open-q': {
+        const qid = actEl.dataset.qid || '';
+        if (qid) Store.aiRevealedOpen[qid] = true;
+        renderTopicInspector();
+        break;
+      }
+      case 'mark-open-q': {
+        const qid = actEl.dataset.qid || '';
+        const ok = actEl.dataset.ok === '1';
+        if (qid) {
+          Store.aiSelfMarks[qid] = ok;
+          markWrongState(qid, !ok);
+          schedulePersistStudyState();
+          renderTopicInspector();
+        }
+        break;
+      }
+      case 'redo-question': {
+        const qid = actEl.dataset.qid || '';
+        if (qid) {
+          delete Store.aiQuizPicks[qid];
+          delete Store.aiQuizMultiDraft[qid];
+          delete Store.aiSelfMarks[qid];
+          delete Store.aiRevealedOpen[qid];
+          schedulePersistStudyState();
+          renderTopicInspector();
+        }
+        break;
+      }
+      case 'export-wrong-book': {
+        if (!Store.bridge) break;
+        const wrongIds = Array.from(new Set(Store.aiWrongIds || []));
+        if (!wrongIds.length) return showToast('当前暂无错题可导出');
+        flushTopicEditorFields();
+        const outputs = Array.from(document.querySelectorAll('.ai-out-chk:checked')).map(el => el.value);
+        qs('aiExportBtn').disabled = true;
+        qs('aiExportBtn').textContent = '正在生成错题本…';
+        Store.bridge.exportAiBundle(JSON.stringify({
+          title: qs('aiWorkspaceTitle').value.trim() || Store.aiWorkspace.title,
+          customTitle: `${(qs('aiWorkspaceTitle').value.trim() || Store.aiWorkspace.title)} - 错题精炼本`,
+          questionIds: wrongIds,
+          topics: Store.aiWorkspace.topics || [],
+          outputs: outputs.length ? outputs : ['fused_pdf', 'docx'],
+          layoutMode: qs('aiLayoutSel').value || 'inline',
+          includeNotes: true,
+          includeQuestions: true,
+          includeNoteImages: qs('aiIncImgs').checked,
+          variant: 'withAnswersRed',
+          smartPagination: true,
+        }));
+        break;
+      }
       case 'load-latest-snapshot': {
         const snaps = Store.tasks.filter(t => t.status === 'success' && t.has_snapshot);
         if (!snaps.length) showToast('暂无刚导出的任务快照，可直接把题库文件拖进上方虚线框');
@@ -1349,6 +1654,8 @@ function bindGlobalUIEvents() {
         const selKey = Store.selectedBuiltinModel || st.defaultModelKey || 'qwen25_vl_3b';
         const m = (st.models || []).find(x => x.key === selKey);
         if (!m || !m.ready) {
+          Store.builtinDlStartMs = Date.now();
+          Store.builtinDlLastPct = 0;
           if (qs('builtinDlWrap')) qs('builtinDlWrap').style.display = 'block';
           if (qs('builtinDlFill')) qs('builtinDlFill').style.width = '2%';
           if (qs('builtinDlMsg')) qs('builtinDlMsg').textContent = '正在准备下载通道…';
@@ -1606,6 +1913,11 @@ function bindGlobalUIEvents() {
   });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { toggleDrawer(false); closeKernelModal(); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches('[tabindex="0"][data-action]')) {
+      e.preventDefault();
+      e.target.click();
+      return;
+    }
     if (e.key === 'Enter') {
       const fInp = e.target && e.target.closest ? e.target.closest('input[data-followup-qid]') : null;
       if (fInp) {
@@ -1822,10 +2134,13 @@ function initBridge() {
         if (qs('builtinActionBtn')) qs('builtinActionBtn').disabled = false;
         const res = JSON.parse(raw);
         if (!res.ok) {
-          qs('aiProgMsg').textContent = `✗ ${res.error || '失败'}`;
+          qs('aiProgMsg').textContent = `✗ ${friendlyError(res.error || '失败')}`;
           renderAiWorkspace();
-          showToast(res.error || '操作失败');
+          showToast(res.error || '操作失败', 'error');
           return;
+        }
+        if (res.loadedOnly && Store.view === 'home') {
+          switchView('plugins');
         }
         qs('aiProgFill').style.width = '100%';
         qs('aiProgMsg').textContent = res.message || '完成';
@@ -1836,7 +2151,15 @@ function initBridge() {
       b.builtinAiProgress.connect((pct, msg) => {
         if (qs('builtinDlWrap')) qs('builtinDlWrap').style.display = 'block';
         if (qs('builtinDlFill')) qs('builtinDlFill').style.width = `${pct}%`;
-        if (qs('builtinDlMsg')) qs('builtinDlMsg').textContent = msg;
+        let etaTxt = '';
+        if (pct > 3 && pct < 100 && Store.builtinDlStartMs > 0) {
+          const elapsedSec = (Date.now() - Store.builtinDlStartMs) / 1000;
+          if (elapsedSec > 1.5) {
+            const remainSec = Math.max(1, Math.round(elapsedSec * (100 - pct) / pct));
+            etaTxt = remainSec >= 60 ? ` · 预计剩余 ${Math.ceil(remainSec / 60)} 分钟` : ` · 预计剩余 ${remainSec} 秒`;
+          }
+        }
+        if (qs('builtinDlMsg')) qs('builtinDlMsg').textContent = `${msg}${etaTxt}`;
       });
     }
     if (b.builtinAiStatusChanged) {
@@ -1878,6 +2201,7 @@ function initBridge() {
         }
         const prev = Store.aiExplanations[qid] || { history: [] };
         Store.aiExplanations[qid] = { loading: false, text: res.answer_md || '', history: prev.history || [] };
+        schedulePersistStudyState();
         renderTopicInspector();
       });
     }

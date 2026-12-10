@@ -24,6 +24,7 @@ from .exporter import (
 )
 from .formats import (
     export_questions_to_anki_tsv,
+    export_questions_to_docx,
     export_questions_to_json,
     export_questions_to_markdown,
     export_questions_to_xlsx,
@@ -215,6 +216,12 @@ class TaskEngine:
                 progress(len(all_questions), len(all_questions))
                 update_task_output_path(task_id, str(xlsx_path))
                 add_log(task_id, LogLevel.INFO, f"✓ 通用 Excel 题库（考试宝/磨题帮）完成: {xlsx_path}")
+            elif task.export_type == ExportType.DOCX:
+                docx_path = export_root / f"{file_stem}.docx"
+                export_questions_to_docx(all_questions, docx_path, variant=variant, title=scope_label)
+                progress(len(all_questions), len(all_questions))
+                update_task_output_path(task_id, str(docx_path))
+                add_log(task_id, LogLevel.INFO, f"✓ Word (.docx) 讲义完成: {docx_path}")
             elif task.export_type == ExportType.ANKI:
                 tsv_path = export_root / f"{file_stem}_Anki记忆卡.tsv"
                 export_questions_to_anki_tsv(all_questions, tsv_path, title=scope_label, variant=variant)

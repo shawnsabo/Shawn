@@ -283,6 +283,101 @@ def export_questions_to_xlsx(
     return out_path
 
 
+def _wxml_para(
+    text: str,
+    *,
+    bold: bool = False,
+    color: str = "141413",
+    size_half_pt: int = 21,
+    spacing_after: int = 80,
+    indent_left: int = 0,
+) -> str:
+    clean = _clean_xml_text(text)
+    ppr = [f'<w:spacing w:after="{spacing_after}" w:line="320" w:lineRule="auto"/>']
+    if indent_left:
+        ppr.append(f'<w:ind w:left="{indent_left}"/>')
+    rpr = (
+        '<w:rPr><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei" w:hAnsi="Microsoft YaHei"/>'
+        f'<w:color w:val="{color}"/><w:sz w:val="{size_half_pt}"/><w:szCs w:val="{size_half_pt}"/>'
+        + ("<w:b/>" if bold else "")
+        + "</w:rPr>"
+    )
+    lines = clean.split("\n")
+    runs: list[str] = []
+    for i, ln in enumerate(lines):
+        runs.append(f'<w:r>{rpr}<w:t xml:space="preserve">{xml_escape(ln)}</w:t></w:r>')
+        if i < len(lines) - 1:
+            runs.append("<w:r><w:br/></w:r>")
+    return f'<w:p><w:pPr>{"".join(ppr)}</w:pPr>{"".join(runs)}</w:p>'
+
+
+def export_questions_to_docx(
+    questions: list[Question],
+    docx_path: str | Path,
+    variant: str = "withAnswersRed",
+    title: str = "题库",
+) -> Path:
+    """将题库导出为标准 Word (.docx) 文档，完整支持朱批红标与无答案自测。"""
+    items = validate_questions(questions)
+    out_path = Path(docx_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    body: list[str] = [
+        _wxml_para(title or "题库", bold=True, size_half_pt=32, spacing_after=100),
+        _wxml_para(f"共 {len(items)} 道题 · 知卷 AI 备考工坊导出", color="57544E", size_half_pt=19, spacing_after=160),
+    ]
+    for idx, q in enumerate(items, 1):
+        opts, ans, ana = _strip_variant_answer_if_needed(q, variant)
+        body.append(_wxml_para(f"第 {idx} 题（{q.question_type} · {q.chapter_name or '未分类'}）", bold=True, size_half_pt=21, spacing_after=40))
+        body.append(_wxml_para(html_to_plain_text(q.subject_html), size_half_pt=21, spacing_after=60))
+        if q.has_options and opts:
+            for oi, opt in enumerate(opts):
+                lbl = f"{chr(ord('A') + oi)}. " if (q.is_choice or is_choice_question(q.question_type)) else "• "
+                is_red = bool(opt.is_true and variant == "withAnswersRed")
+                body.append(
+                    _wxml_para(
+                        f"{lbl}{html_to_plain_text(opt.html)}",
+                        bold=is_red,
+                        color="B91C1C" if is_red else "141413",
+                        size_half_pt=20,
+                        indent_left=320,
+                        spacing_after=40,
+                    )
+                )
+        if variant != "withoutAnswers":
+            ans_txt = html_to_plain_text(ans)
+            if not ans_txt and opts and (q.is_choice or is_choice_question(q.question_type)):
+                ans_txt = "".join(chr(ord("A") + oi) for oi, o in enumerate(opts) if o.is_true)
+            body.append(_wxml_para(f"【答案】{ans_txt}", bold=True, color="047857", size_half_pt=20, spacing_after=40))
+            ana_txt = html_to_plain_text(ana)
+            if ana_txt:
+                body.append(_wxml_para(f"【解析】{ana_txt}", color="475569", size_half_pt=19, spacing_after=120))
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f'<w:body>{"".join(body)}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1020" w:right="1020" w:bottom="1020" w:left="1020"/></w:sectPr></w:body></w:document>'
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '</Types>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '</Relationships>'
+    )
+    with zipfile.ZipFile(str(out_path), "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
+        zf.writestr("_rels/.rels", rels.encode("utf-8"))
+        zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+    return out_path
+
+
 def _anki_clean(s: str) -> str:
     return str(s or "").replace("\t", "    ").replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
 

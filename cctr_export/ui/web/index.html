@@ -71,26 +71,26 @@
 
       <div class="sb-section-lbl">WORKSPACE</div>
       <nav class="sb-nav" aria-label="主导航">
-        <button class="nav-item active" data-view="home">
+        <button class="nav-item active" data-view="home" title="首页概览与快捷入口">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
             <span>首页概览</span>
           </span>
         </button>
-        <button class="nav-item" data-view="workspace">
+        <button class="nav-item" data-view="workspace" title="题库导入、网课抓题与排版导出">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>
             <span>题库与制版</span>
           </span>
         </button>
-        <button class="nav-item" data-view="plugins">
+        <button class="nav-item" data-view="plugins" title="AI 考点梳理、自测刷题与错题精讲">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
             <span>AI 智能复习</span>
           </span>
           <span class="nav-pill pro">AI</span>
         </button>
-        <button class="nav-item" data-view="history">
+        <button class="nav-item" data-view="history" title="查看与检索全部导出文件">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             <span>我的文件</span>
@@ -103,23 +103,25 @@
 
       <div class="sb-section-lbl">ENVIRONMENT</div>
       <div class="sb-dock">
-        <button class="dock-btn" data-action="choose-dir" title="更改默认导出保存目录">
-          <span class="dock-btn-l">
-            <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <span class="dock-label dock-ellipsis mono" id="exportDirLabel" style="font-size:11px;">Documents/CCTRExport</span>
-          </span>
-          <span class="dock-label" style="font-size:10.5px;color:var(--ink-3);" data-action="open-export-dir" title="在资源管理器中打开">打开</span>
-        </button>
+        <div class="dock-split">
+          <button type="button" class="dock-btn dock-main-btn" data-action="choose-dir" title="更改默认导出保存目录">
+            <span class="dock-btn-l">
+              <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span class="dock-label dock-ellipsis mono" id="exportDirLabel" style="font-size:11.5px;">Documents/CCTRExport</span>
+            </span>
+          </button>
+          <button type="button" class="dock-sub-btn" data-action="open-export-dir" title="在资源管理器中打开导出目录">打开</button>
+        </div>
 
         <button class="dock-btn" data-action="open-kernel-modal" title="配置 PDF 与图片渲染内核">
           <span class="dock-btn-l">
             <span class="dot" id="kernelDockDot" style="color:var(--jade)"></span>
-            <span class="dock-label dock-ellipsis mono" id="kernelDockLabel" style="font-size:11px;">检测内核中</span>
+            <span class="dock-label dock-ellipsis mono" id="kernelDockLabel" style="font-size:11.5px;">检测内核中</span>
           </span>
-          <span class="dock-label" style="font-size:10.5px;color:var(--ink-3);">切换</span>
+          <span class="dock-label" style="font-size:11.5px;color:var(--ink-3);">切换</span>
         </button>
 
-        <button class="nav-item" data-view="logs" style="padding:7px 10px;font-size:12px;">
+        <button class="nav-item" data-view="logs" title="查看导出校验与运行日志" style="padding:7px 10px;font-size:12px;">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
             <span>运行诊断与日志</span>
@@ -149,7 +151,7 @@
                 </div>
                 <div class="stat-box">
                   <div class="stat-val" id="homeOcrState">检测中</div>
-                  <div class="stat-lbl">离线识图引擎</div>
+                  <div class="stat-lbl">本地验证码识别</div>
                 </div>
                 <div class="stat-box">
                   <div class="stat-val" id="homeAiTopicStat">0 考点</div>
@@ -208,9 +210,9 @@
       <section class="view" id="view-workspace">
         <div class="index-strip">
           <div class="step-tabs">
-            <button class="step-tab active" id="stepChip0" data-try-step="0"><span class="idx">01</span> 接入来源</button>
-            <button class="step-tab" id="stepChip1" data-try-step="1" disabled><span class="idx">02</span> 课程遴选</button>
-            <button class="step-tab" id="stepChip2" data-try-step="2" disabled><span class="idx">03</span> 版式付印</button>
+            <button class="step-tab active" id="stepChip0" data-try-step="0"><span class="idx">01</span> 选择来源</button>
+            <button class="step-tab" id="stepChip1" data-try-step="1" disabled><span class="idx">02</span> 挑选课程</button>
+            <button class="step-tab" id="stepChip2" data-try-step="2" disabled><span class="idx">03</span> 选择格式并导出</button>
           </div>
           <div class="strip-meta">
             <span>A4 · 18mm</span><span>/</span><span>10.5pt · Wiris 0.86×</span>
@@ -257,6 +259,7 @@
                   <div class="field">
                     <label for="schoolInput">学校代码</label>
                     <input class="input" id="schoolInput" placeholder="例如 u101441" autocomplete="organization">
+                    <div style="font-size:11.5px;color:var(--ink-3);margin-top:4px;">提示：打开学校融智云考网址，链接中 <span class="mono">?school=</span> 后的字母数字即为学校代码。</div>
                   </div>
                   <div class="field">
                     <label for="userInput">学号 / 账号</label>
@@ -324,7 +327,8 @@
                     <strong>拖拽题库文件到这里，或点击浏览导入</strong>
                     <span>支持 <b>Excel (.xlsx)</b>、<b>Word (.docx)</b>、<b>TXT / Markdown</b>、<b>JSON</b>、<b>CSV / Anki (.tsv)</b></span>
                   </div>
-                  <button class="btn btn-carbon" style="width:100%;height:39px;" data-action="import-local-files">选择本地题库文件并载入 →</button>
+                  <button class="btn btn-carbon" style="width:100%;height:39px;margin-bottom:8px;" data-action="import-local-files">选择本地题库文件并载入 →</button>
+                  <button class="btn btn-outline" style="width:100%;height:36px;" data-action="load-demo-samples" data-demo-target="workspace">✨ 免登录体验：载入 5 道演示样题</button>
                 </div>
               </div>
             </div>
@@ -371,6 +375,7 @@
                 <span class="sec-label">交付载体（排版印刷 & 刷题软件互转）</span>
                 <div class="brick-grid">
                   <button class="brick active" data-fmt="pdf"><strong>A4 合并 PDF</strong><span>全量连续合集</span></button>
+                  <button class="brick" data-fmt="docx"><strong>Word 讲义 (.docx)</strong><span>可编辑排版文档</span></button>
                   <button class="brick" data-fmt="zip"><strong>分类归档 ZIP</strong><span>分卷与校验清单</span></button>
                   <button class="brick" data-fmt="img"><strong>逐题 PNG 图包</strong><span>高清切片归档</span></button>
                   <button class="brick" data-fmt="xlsx"><strong>刷题 Excel (.xlsx)</strong><span>考试宝 / 磨题帮</span></button>
@@ -486,6 +491,7 @@
                 <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="import-ai-qfiles">导入题库 / 图谱</button>
                 <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="import-ai-notefiles">导入笔记 / 板书</button>
                 <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;" data-action="toggle-manual-note">+ 粘贴文字笔记</button>
+                <button type="button" class="btn btn-outline" style="height:33px;font-size:12px;border-color:var(--accent-line);color:var(--btn-bg);" data-action="load-demo-samples" data-demo-target="ai">✨ 体验 5 道演示样题</button>
               </div>
 
               <div id="aiQSourceInfo" style="font-size:12px;color:var(--ink-2);margin-top:9px;padding:7px 10px;border-radius:6px;background:var(--sheet-soft);border:1px solid var(--line);">
@@ -530,27 +536,30 @@
                 </div>
               </div>
 
-              <div class="ai-mode-grid">
+              <div class="ai-mode-grid" id="aiModeGrid">
                 <button type="button" class="ai-mode-card active" data-mode="builtin">
                   <strong>✨ 内置 AI（免 Key）</strong>
                   <span>软件自带本地模型，离线识板书、讲题、出变式题，闲置自动休眠零占内存</span>
                 </button>
                 <button type="button" class="ai-mode-card" data-mode="web">
-                  <strong>🤝 千问 / 豆包网页直达</strong>
-                  <span>一键复制或自动填满网页输入框，不占本地算力</span>
+                  <strong>🤝 千问 / 豆包网页版</strong>
+                  <span>一键复制或自动填满网页输入框，不占电脑算力</span>
                 </button>
                 <button type="button" class="ai-mode-card" data-mode="offline">
-                  <strong>⚡ 秒速本地归类</strong>
-                  <span>毫秒级章节 + 笔记语义聚类，零等待出讲义</span>
+                  <strong>⚡ 免模型秒速整理</strong>
+                  <span>按章节与笔记关键词立即归类，零等待生成讲义</span>
                 </button>
-                <button type="button" class="ai-mode-card" data-mode="cli">
+                <button type="button" class="ai-mode-card adv-mode adv-hidden" data-mode="cli">
                   <strong>🖥️ 本机 CLI / Ollama</strong>
                   <span>联动已安装的本机大模型服务或智能体工具</span>
                 </button>
-                <button type="button" class="ai-mode-card" data-mode="api">
-                  <strong>🔑 云端多模态 API</strong>
+                <button type="button" class="ai-mode-card adv-mode adv-hidden" data-mode="api">
+                  <strong>🔑 云端接口 (API Key)</strong>
                   <span>填 API Key 极速批量识图精排</span>
                 </button>
+              </div>
+              <div style="display:flex;justify-content:flex-end;margin:-4px 0 10px;">
+                <button type="button" class="desk-link" id="toggleAdvAiBtn" data-action="toggle-adv-ai">更多高级接入（本机 CLI / Ollama / API Key）▾</button>
               </div>
 
               <div class="ai-mode-pane" id="aiModePaneBuiltin">
@@ -691,7 +700,8 @@
               </div>
 
               <div id="aiEmptyTree" class="empty-state" style="padding:30px 20px;margin-bottom:14px;">
-                尚未生成考点知识树：完成第 ① ② 步后，这里将按「每个知识点精讲 + 紧接对应真题」展示，支持调题与修改摘要。
+                <div>尚未生成考点复习目录：完成第 ① ② 步后，这里将按「考点精讲 + 配套真题 / 自测刷题」展示，支持错题筛选与 AI 答疑。</div>
+                <button type="button" class="btn btn-carbon" style="margin-top:12px;" data-action="load-demo-samples" data-demo-target="ai">✨ 一键载入 5 道演示样题并生成考点预览</button>
               </div>
               <div class="ai-tree-grid" id="aiTreeGrid" style="display:none;margin-bottom:16px;">
                 <div class="ai-topic-list" id="aiTopicList"></div>
@@ -752,7 +762,9 @@
               <div class="filter-pills" id="historyFilterPills">
                 <button type="button" class="f-pill active" data-hfmt="all">全部</button>
                 <button type="button" class="f-pill" data-hfmt="pdf">PDF</button>
+                <button type="button" class="f-pill" data-hfmt="docx">Word</button>
                 <button type="button" class="f-pill" data-hfmt="zip">ZIP</button>
+                <button type="button" class="f-pill" data-hfmt="img">PNG 图包</button>
                 <button type="button" class="f-pill" data-hfmt="xlsx">Excel</button>
                 <button type="button" class="f-pill" data-hfmt="anki">Anki</button>
                 <button type="button" class="f-pill" data-hfmt="md">Markdown</button>
