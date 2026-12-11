@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Callable, Optional
 
@@ -52,6 +53,7 @@ class ResilientHttpSession:
         self._prefer_direct = prefer_direct
         self._trust_env = not prefer_direct
         self._log_fn = log_fn
+        self._lock = threading.Lock()
         self._client = self._create_initial_client()
 
     def _log(self, msg: str) -> None:
@@ -73,21 +75,22 @@ class ResilientHttpSession:
         return self._client.cookies
 
     def _switch_proxy_mode(self) -> bool:
-        alt_trust_env = not self._trust_env
-        try:
-            new_client = make_http_client(trust_env=alt_trust_env, timeout=self._timeout)
-        except Exception as exc:
-            self._log(f"[http] 切换代理模式(trust_env={alt_trust_env})失败: {exc!r}")
-            return False
-        new_client.cookies.update(self._client.cookies)
-        try:
-            self._client.close()
-        except Exception:
-            pass
-        self._client = new_client
-        self._trust_env = alt_trust_env
-        self._log(f"[http] 已切换网络模式: trust_env={self._trust_env}")
-        return True
+        with self._lock:
+            alt_trust_env = not self._trust_env
+            try:
+                new_client = make_http_client(trust_env=alt_trust_env, timeout=self._timeout)
+            except Exception as exc:
+                self._log(f"[http] 切换代理模式(trust_env={alt_trust_env})失败: {exc!r}")
+                return False
+            new_client.cookies.update(self._client.cookies)
+            try:
+                self._client.close()
+            except Exception:
+                pass
+            self._client = new_client
+            self._trust_env = alt_trust_env
+            self._log(f"[http] 已切换网络模式: trust_env={self._trust_env}")
+            return True
 
     def request(
         self,
@@ -101,22 +104,24 @@ class ResilientHttpSession:
         kwargs.setdefault("timeout", self._timeout)
         last_exc: Optional[BaseException] = None
         switched = False
+        same_mode_left = max(0, int(retries))
 
-        for attempt in range(max(1, retries + 1)):
+        while True:
             try:
-                resp = self._client.request(method, url, **kwargs)
-                return resp
+                with self._lock:
+                    client = self._client
+                return client.request(method, url, **kwargs)
             except (httpx.TransportError, ImportError, OSError) as exc:
                 last_exc = exc
-                self._log(f"[http] 请求异常(attempt={attempt + 1}, trust_env={self._trust_env}): {exc!r}")
+                self._log(f"[http] 请求异常(trust_env={self._trust_env}): {exc!r}")
+                if same_mode_left > 0:
+                    same_mode_left -= 1
+                    time.sleep(0.25)
+                    continue
                 if not switched and self._switch_proxy_mode():
                     switched = True
                     continue
-                if attempt < retries:
-                    time.sleep(0.25 * (attempt + 1))
-
-        assert last_exc is not None
-        raise last_exc
+                raise last_exc
 
     def get(self, url: str, *, retries: int = 2, **kwargs) -> httpx.Response:
         return self.request("GET", url, retries=retries, **kwargs)

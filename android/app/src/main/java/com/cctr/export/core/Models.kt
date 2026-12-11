@@ -15,6 +15,39 @@ enum class ExportFormat(val label: String, val subtitle: String, val ext: String
     STANDARD_JSON("标准 JSON (.json)", "完整结构无损归档", "json", "application/json")
 }
 
+enum class FusedLayoutMode(val key: String, val label: String, val desc: String) {
+    INLINE("inline", "讲练一体", "考点精要后紧接真题与红标解析"),
+    COMPACT_ANSWERS_END("compact_answers_end", "题答分离（先刷后对）", "真题不带答案，每章末尾集中核对"),
+    SPLIT("split", "上下分卷（纯考点+题库）", "前卷纯背诵精要，后卷完整真题汇编")
+}
+
+enum class AiScenarioPreset(val key: String, val badge: String, val role: String, val instruction: String) {
+    STANDARD(
+        "standard",
+        "🎯 考点精讲 + 真题",
+        "你是一位严谨的高校金牌讲师与考前辅导专家",
+        "提炼核心原理、解题抓手与高频避坑指南，将每道真题精准归入对应考点。"
+    ),
+    SPRINT(
+        "sprint",
+        "🔥 考前急救冲刺",
+        "你是一位擅长考前两小时突击提分的押题教练",
+        "剔除冗长推导，直接给出必背结论、秒杀判据和考场最易丢分的陷阱。"
+    ),
+    FORMULA(
+        "formula",
+        "🧮 公式计算通解",
+        "你是一位理工科公式推导与计算题满分导师",
+        "重点梳理物理量符号含义、单位换算、公式适用条件与标准解题步骤。"
+    ),
+    FEYNMAN(
+        "feynman",
+        "🧠 大白话讲透",
+        "你是一位擅长费曼学习法的通俗科普名师",
+        "用直白生活类比讲清抽象概念，再落回标准考试表述与得分关键词。"
+    )
+}
+
 data class PracticeItem(
     val id: Int,
     val courseId: String,
@@ -64,4 +97,43 @@ data class ExportedFileEntry(
     val createdAt: String,
     val questionCount: Int,
     val format: ExportFormat
+)
+
+data class MobileNoteItem(
+    val id: String,
+    val title: String,
+    val sourceType: String, // "md", "txt", "docx", "pdf", "image"
+    val rawText: String = "",
+    val imageDataUri: String = "",
+    val ocrSummary: String = "",
+    val formulas: List<String> = emptyList(),
+    val keyPoints: List<String> = emptyList(),
+    val suggestedTopic: String = ""
+)
+
+data class MobileKnowledgeTopic(
+    val id: String,
+    val name: String,
+    val importance: String = "核心高频",
+    val summaryMd: String = "",
+    val formulas: List<String> = emptyList(),
+    val noteIds: List<String> = emptyList(),
+    val questionIds: List<String> = emptyList()
+)
+
+data class PreprocessSummary(
+    val questionCount: Int = 0,
+    val nearDuplicateCount: Int = 0,
+    val noteCount: Int = 0,
+    val imageNoteCount: Int = 0,
+    val formulaCount: Int = 0,
+    val keyPhrases: List<String> = emptyList(),
+    val summaryLine: String = "等待导入题库或课堂笔记/板书照片"
+)
+
+data class MobileAiConfig(
+    val presetKey: String = "lan_zhijuan",
+    val baseUrl: String = "http://192.168.1.100:11434/v1",
+    val apiKey: String = "",
+    val modelName: String = "qwen3_1.7b"
 )

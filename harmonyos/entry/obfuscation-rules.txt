@@ -1,0 +1,3 @@
+# HarmonyOS NEXT obfuscation rules
+-keep
+./src/main/ets/entryability/EntryAbility.ets

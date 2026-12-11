@@ -80,7 +80,7 @@ object FormatConverter {
             .replace("&amp;", "&")
     }
 
-    private fun escapeXml(s: String): String {
+    internal fun escapeXml(s: String): String {
         val clean = XML_CTRL_RE.replace(s, "")
         return clean.replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -89,7 +89,7 @@ object FormatConverter {
             .replace("'", "&apos;")
     }
 
-    private fun colIndexToLetters(idx: Int): String {
+    internal fun colIndexToLetters(idx: Int): String {
         val sb = StringBuilder()
         var n = idx + 1
         while (n > 0) {
@@ -210,7 +210,7 @@ object FormatConverter {
             put("[Content_Types].xml", contentTypes)
             put("_rels/.rels", rootRels)
             put("xl/workbook.xml", workbookXml)
-            put("xl/_rels/workbook.rels", workbookRels)
+            put("xl/_rels/workbook.xml.rels", workbookRels)
             put("xl/styles.xml", stylesXml)
             put("xl/worksheets/sheet1.xml", sheetXml)
         }
@@ -451,18 +451,48 @@ object FormatConverter {
         return out
     }
 
-    fun importXlsxBytes(bytes: ByteArray, title: String): List<QuestionItem> {
-        val entries = HashMap<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    entries[entry.name] = zis.readBytes()
+        private const val MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024
+        private const val MAX_ZIP_TOTAL_BYTES = 32 * 1024 * 1024
+
+        private fun safeReadZipEntry(zis: ZipInputStream, totalUsed: IntArray): ByteArray {
+            val baos = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var entrySize = 0
+            while (true) {
+                val n = zis.read(buf)
+                if (n <= 0) break
+                entrySize += n
+                totalUsed[0] += n
+                require(entrySize <= MAX_ZIP_ENTRY_BYTES && totalUsed[0] <= MAX_ZIP_TOTAL_BYTES) {
+                    "文档解压体积超出安全上限"
                 }
-                entry = zis.nextEntry
+                baos.write(buf, 0, n)
             }
+            return baos.toByteArray()
         }
-        val dbf = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+
+        private fun safeDbf(): DocumentBuilderFactory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { isXIncludeAware = false }
+            runCatching { isExpandEntityReferences = false }
+        }
+
+        fun importXlsxBytes(bytes: ByteArray, title: String): List<QuestionItem> {
+            val entries = HashMap<String, ByteArray>()
+            val totalUsed = intArrayOf(0)
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory && (entry.name == "xl/sharedStrings.xml" || (entry.name.startsWith("xl/worksheets/sheet") && entry.name.endsWith(".xml")))) {
+                        entries[entry.name] = safeReadZipEntry(zis, totalUsed)
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+            val dbf = safeDbf()
         val sharedStrings = mutableListOf<String>()
         entries["xl/sharedStrings.xml"]?.let { ssBytes ->
             val doc = dbf.newDocumentBuilder().parse(ByteArrayInputStream(ssBytes))
@@ -520,18 +550,19 @@ object FormatConverter {
 
     private fun docxBytesToText(bytes: ByteArray): String {
         var docXml: ByteArray? = null
+        val totalUsed = intArrayOf(0)
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (entry.name == "word/document.xml") {
-                    docXml = zis.readBytes()
+                    docXml = safeReadZipEntry(zis, totalUsed)
                     break
                 }
                 entry = zis.nextEntry
             }
         }
         val xmlBytes = docXml ?: return ""
-        val dbf = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+        val dbf = safeDbf()
         val doc = dbf.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
         val pNodes = doc.getElementsByTagNameNS("*", "p")
         val lines = mutableListOf<String>()

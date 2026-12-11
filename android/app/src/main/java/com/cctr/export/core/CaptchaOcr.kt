@@ -87,17 +87,25 @@ class CaptchaOcr(context: Context) : AutoCloseable {
         }
     }
 
+    @Volatile
+    private var closed = false
+
     @Synchronized
     fun recognize(imageBytes: ByteArray): String {
+        if (closed) return ""
         return decodeRawText(imageBytes).replace(Regex("[^A-Za-z0-9]"), "")
     }
 
     @Synchronized
     fun recognizeSingleGlyph(imageBytes: ByteArray): String {
+        if (closed) return ""
         return decodeRawText(imageBytes).trim().take(1)
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         session.close()
     }
 }

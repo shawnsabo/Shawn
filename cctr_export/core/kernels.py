@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,7 @@ def _resolve_default_export_dir() -> Path:
 SETTINGS_FILE = Path.home() / ".cctr_export" / "settings.json"
 RUNTIMES_DIR = Path.home() / ".cctr_export" / "runtimes"
 DEFAULT_EXPORT_DIR = _resolve_default_export_dir()
+_SETTINGS_LOCK = threading.Lock()
 
 KERNEL_LABELS: list[tuple[str, str]] = [
     ("auto", "自动优选（自动检测本地 / 内置内核）"),
@@ -54,7 +56,7 @@ class KernelInfo:
     can_download: bool = False
 
 
-def load_settings() -> dict:
+def _read_settings_unlocked() -> dict:
     try:
         if SETTINGS_FILE.exists():
             data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
@@ -65,12 +67,28 @@ def load_settings() -> dict:
     return {}
 
 
+def load_settings() -> dict:
+    with _SETTINGS_LOCK:
+        return _read_settings_unlocked()
+
+
 def save_settings(updates: dict) -> dict:
-    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    data = load_settings()
-    data.update(updates)
-    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return data
+    with _SETTINGS_LOCK:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        data = _read_settings_unlocked()
+        data.update(updates)
+        fd, tmp_name = tempfile.mkstemp(prefix=".settings_", suffix=".tmp", dir=str(SETTINGS_FILE.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(data, ensure_ascii=False, indent=2))
+            os.replace(tmp_name, SETTINGS_FILE)
+        except Exception:
+            try:
+                Path(tmp_name).unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return data
 
 
 def get_preferred_kernel() -> str:
@@ -153,9 +171,13 @@ def _read_version_from_dir(exe_path: str) -> str:
     """不启动浏览器进程，快速从安装目录版本子文件夹或 Windows 注册表读取版本号。"""
     p = Path(exe_path)
     if p.parent.exists():
-        for sub in sorted(p.parent.iterdir(), reverse=True):
-            if sub.is_dir() and re.match(r"^\d+\.\d+\.\d+(?:\.\d+)?$", sub.name):
-                return sub.name
+        ver_dirs = [
+            sub for sub in p.parent.iterdir()
+            if sub.is_dir() and re.match(r"^\d+\.\d+\.\d+(?:\.\d+)?$", sub.name)
+        ]
+        if ver_dirs:
+            ver_dirs.sort(key=lambda s: tuple(int(x) for x in s.name.split(".")), reverse=True)
+            return ver_dirs[0].name
     if p.parent.parent.exists() and re.match(r"^\d+\.\d+\.\d+", p.parent.name):
         return p.parent.name
     if os.name == "nt":
@@ -320,7 +342,7 @@ def _fetch_cft_download_url(flavor: str = "chrome-headless-shell") -> tuple[str,
         "https://registry.npmmirror.com/-/binary/chrome-for-testing/",
         "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json",
     ]
-    with make_http_client(timeout=20.0, prefer_direct=True) as client:
+    with make_http_client(timeout=20.0, trust_env=False) as client:
         # 先试 npmmirror 目录索引找最新版本号
         try:
             r = client.get(mirrors_meta[0])
@@ -379,7 +401,7 @@ def download_and_install_kernel(
         RUNTIMES_DIR.mkdir(parents=True, exist_ok=True)
         installer = RUNTIMES_DIR / "MicrosoftEdgeSetup.exe"
         url = "https://go.microsoft.com/fwlink/?linkid=2108834&Channel=Stable&language=zh-cn"
-        with make_http_client(timeout=60.0, prefer_direct=True) as client:
+        with make_http_client(timeout=60.0, trust_env=False) as client:
             with client.stream("GET", url) as resp:
                 resp.raise_for_status()
                 total = int(resp.headers.get("content-length") or 0)
@@ -410,7 +432,9 @@ def download_and_install_kernel(
         if progress_cb:
             progress_cb(2, f"正在查询最新稳定版 {flavor} 内核...")
         ver, urls = _fetch_cft_download_url(flavor)
-        tmp_zip = Path(tempfile.mkstemp(suffix=".zip", prefix="cctr_kernel_")[1])
+        fd, tmp_name = tempfile.mkstemp(suffix=".zip", prefix="cctr_kernel_")
+        os.close(fd)
+        tmp_zip = Path(tmp_name)
         last_err: Optional[Exception] = None
         downloaded = False
         try:
@@ -419,7 +443,7 @@ def download_and_install_kernel(
                     if progress_cb:
                         host = url.split("/")[2]
                         progress_cb(5, f"正在从 {host} 下载 v{ver}...")
-                    with make_http_client(timeout=180.0, prefer_direct=True) as client:
+                    with make_http_client(timeout=180.0, trust_env=False) as client:
                         with client.stream("GET", url) as resp:
                             resp.raise_for_status()
                             total = int(resp.headers.get("content-length") or 0)
@@ -443,8 +467,21 @@ def download_and_install_kernel(
             staging = RUNTIMES_DIR / f"_staging_{k}"
             shutil.rmtree(staging, ignore_errors=True)
             staging.mkdir(parents=True, exist_ok=True)
+            staging_root = staging.resolve()
             with zipfile.ZipFile(tmp_zip, "r") as zf:
-                zf.extractall(staging)
+                for info in zf.infolist():
+                    rel = (info.filename or "").replace("\\", "/").lstrip("/")
+                    if not rel:
+                        continue
+                    dest = (staging_root / rel).resolve()
+                    if dest != staging_root and staging_root not in dest.parents:
+                        raise RuntimeError(f"检测到非法压缩包路径：{info.filename}")
+                    if info.is_dir() or rel.endswith("/"):
+                        dest.mkdir(parents=True, exist_ok=True)
+                        continue
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info, "r") as src, dest.open("wb") as dst:
+                        shutil.copyfileobj(src, dst, 131072)
             (staging / "VERSION.txt").write_text(ver, encoding="utf-8")
 
             shutil.rmtree(target_dir, ignore_errors=True)

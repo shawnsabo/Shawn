@@ -17,23 +17,31 @@ PLATFORM_PRESETS: dict[str, tuple[str, str]] = {
     "yuketang_cj": ("长江雨课堂", "https://changjiang.yuketang.cn/web"),
     "yuketang_ht": ("荷塘雨课堂", "https://hetang.yuketang.cn/web"),
     "yuketang_hh": ("黄河雨课堂", "https://huanghe.yuketang.cn/web"),
+    "zhihuishu": ("智慧树（知到）", "https://www.zhihuishu.com/"),
+    "icourse163": ("中国大学MOOC", "https://www.icourse163.org/"),
 }
 
 _TAG_SPLIT_RE = re.compile(r"(<[^>]+>)")
+
+_API_URL_PATTERN = (
+    r"get_exercise_list|problem|exam|homework|quiz|work|paper|question|"
+    r"presentation/fetch|online_courseware|student_paper|show_paper|findExam|doHomework|getExamPaper"
+)
 
 XHR_INTERCEPT_JS = r"""
 (function() {
   if (window.__cctrHooked) return;
   window.__cctrHooked = true;
   window.__cctrApiPayloads = window.__cctrApiPayloads || [];
+  const API_RE = /get_exercise_list|problem|exam|homework|quiz|work|paper|question|presentation\/fetch|online_courseware|student_paper|show_paper|findExam|doHomework|getExamPaper/i;
 
   function pushPayload(url, data) {
     try {
       if (!data || typeof data !== 'object') return;
       const u = String(url || '');
-      if (!/get_exercise_list|problem|exam|homework|quiz|work|paper|question/i.test(u)) return;
+      if (!API_RE.test(u)) return;
       window.__cctrApiPayloads.push({ url: u, ts: Date.now(), data: data });
-      if (window.__cctrApiPayloads.length > 25) {
+      if (window.__cctrApiPayloads.length > 35) {
         window.__cctrApiPayloads.shift();
       }
     } catch (e) {}
@@ -45,7 +53,7 @@ XHR_INTERCEPT_JS = r"""
       const resp = await origFetch.apply(this, args);
       try {
         const u = (args[0] && args[0].url) ? args[0].url : String(args[0] || '');
-        if (/get_exercise_list|problem|exam|homework|quiz|work|paper/i.test(u)) {
+        if (API_RE.test(u)) {
           resp.clone().json().then(d => pushPayload(u, d)).catch(() => {});
         }
       } catch (e) {}
@@ -62,7 +70,7 @@ XHR_INTERCEPT_JS = r"""
   XMLHttpRequest.prototype.send = function() {
     this.addEventListener('load', function() {
       try {
-        if (this.__cctrUrl && /get_exercise_list|problem|exam|homework|quiz|work|paper/i.test(this.__cctrUrl)) {
+        if (this.__cctrUrl && API_RE.test(this.__cctrUrl)) {
           const text = this.responseType === '' || this.responseType === 'text' ? this.responseText : '';
           if (text && text.trim().startsWith('{')) {
             pushPayload(this.__cctrUrl, JSON.parse(text));
@@ -95,16 +103,27 @@ DETECT_PAGE_STATUS_JS = r"""
   let cxCount = 0;
   let yktDomCount = 0;
   let yktApiCount = 0;
+  let zhsDomCount = 0;
+  let moocDomCount = 0;
   let pageTitle = document.title || '';
   for (const w of wins) {
     try {
       const d = w.document;
-      cxCount += d.querySelectorAll('.TiMu, .questionLi, .singleQuestion, div[id^="sigleQuestionDiv"]').length;
+      cxCount += d.querySelectorAll('.TiMu, .questionLi, .singleQuestion, .mark_item, div[id^="sigleQuestionDiv"], div[class*="singleQuesId"]').length;
       yktDomCount += d.querySelectorAll('.subject-item, .problem-item, .question-item, .exam-item, .exercise-item').length;
+      zhsDomCount += d.querySelectorAll('.examquestions-answer, .questionBox, .examPaper_subject, .subject_item').length;
+      moocDomCount += d.querySelectorAll('.m-question, .j-question').length;
       const payloads = w.__cctrApiPayloads || [];
       for (const p of payloads) {
         const dt = (p.data && p.data.data) ? p.data.data : p.data;
-        if (dt && Array.isArray(dt.problems)) yktApiCount = Math.max(yktApiCount, dt.problems.length);
+        if (!dt) continue;
+        const plist = dt.problems || dt.Problems || dt.questions || dt.Questions;
+        if (Array.isArray(plist)) yktApiCount = Math.max(yktApiCount, plist.length);
+        const slides = dt.slides || dt.Slides;
+        if (Array.isArray(slides)) {
+          const slideProbs = slides.filter(s => s && (s.Problem || s.problem)).length;
+          yktApiCount = Math.max(yktApiCount, slideProbs);
+        }
       }
     } catch (e) {}
   }
@@ -112,7 +131,9 @@ DETECT_PAGE_STATUS_JS = r"""
   let hint = '通用网页';
   if (/chaoxing|xuexitong/.test(host) || cxCount > 0) hint = '超星学习通';
   else if (/yuketang|xuetangx/.test(host) || yktApiCount > 0 || yktDomCount > 0) hint = '雨课堂';
-  const estCount = Math.max(cxCount, yktApiCount, yktDomCount);
+  else if (/zhihuishu/.test(host) || zhsDomCount > 0) hint = '智慧树';
+  else if (/icourse163/.test(host) || moocDomCount > 0) hint = '中国大学MOOC';
+  const estCount = Math.max(cxCount, yktApiCount, yktDomCount, zhsDomCount, moocDomCount);
   return JSON.stringify({
     hasQuestions: estCount > 0,
     platformHint: hint,
@@ -123,7 +144,7 @@ DETECT_PAGE_STATUS_JS = r"""
 """
 
 EXTRACT_QUESTIONS_JS = r"""
-(async function() {
+(function() {
   function collectWins(win, depth, out) {
     if (!win || depth > 4) return;
     out.push(win);
@@ -241,6 +262,8 @@ EXTRACT_QUESTIONS_JS = r"""
   const host = (location.hostname || '').toLowerCase();
   const isChaoxingHost = /chaoxing|xuexitong/.test(host);
   const isYuketangHost = /yuketang|xuetangx/.test(host);
+  const isZhihuishuHost = /zhihuishu/.test(host);
+  const isMoocHost = /icourse163/.test(host);
 
   const items = [];
   const secretFontFamilies = [];
@@ -253,10 +276,6 @@ EXTRACT_QUESTIONS_JS = r"""
     let doc;
     try { doc = w.document; } catch (e) { continue; }
     const baseHref = doc.location ? doc.location.href : location.href;
-
-    try {
-      if (doc.fonts && doc.fonts.ready) await doc.fonts.ready;
-    } catch (e) {}
 
     // 1) 扫描 @font-face 中的混淆字体（font-cxsecret / 雨课堂字体）
     try {
@@ -292,16 +311,21 @@ EXTRACT_QUESTIONS_JS = r"""
       }
     } catch (e) {}
 
-    // 2) 检查雨课堂 / 通用 API 截获包
+    // 2) 检查雨课堂 / 课件随堂题 / 通用 API 截获包
     const apiPayloads = w.__cctrApiPayloads || [];
     let matchedApi = false;
     for (let pi = apiPayloads.length - 1; pi >= 0; pi--) {
       const p = apiPayloads[pi];
       const dt = (p.data && p.data.data) ? p.data.data : p.data;
-      if (!dt || !Array.isArray(dt.problems) || !dt.problems.length) continue;
-      if (dt.name) pageTitle = String(dt.name);
+      if (!dt || typeof dt !== 'object') continue;
+      let probs = dt.problems || dt.Problems || dt.questions || dt.Questions || [];
+      if ((!Array.isArray(probs) || !probs.length) && Array.isArray(dt.slides || dt.Slides)) {
+        probs = (dt.slides || dt.Slides).map(s => s && (s.Problem || s.problem)).filter(Boolean);
+      }
+      if (!Array.isArray(probs) || !probs.length) continue;
+      if (dt.name || dt.title) pageTitle = String(dt.name || dt.title);
       if (dt.font && typeof dt.font === 'string' && !apiFontUrl) apiFontUrl = dt.font;
-      for (const pr of dt.problems) {
+      for (const pr of probs) {
         const qtype = String(pr.TypeText || pr.typeText || ({
           0: '单选题', 1: '单选题', 2: '多选题', 3: '多选题', 4: '判断题', 5: '填空题', 6: '简答题'
         }[String(pr.Type ?? pr.type)] || '综合题'));
@@ -323,7 +347,7 @@ EXTRACT_QUESTIONS_JS = r"""
           options: opts,
           answerHtml: String(ans || '').trim(),
           analysisHtml: String(pr.Remark || pr.analysis || '').trim(),
-          chapterName: String(dt.name || '雨课堂作业')
+          chapterName: String(dt.name || dt.title || '雨课堂作业')
         });
       }
       matchedApi = true;
@@ -331,8 +355,8 @@ EXTRACT_QUESTIONS_JS = r"""
     }
     if (matchedApi) continue;
 
-    // 3) 超星学习通 DOM 解析（兼容章节测验 .TiMu 与新版作业/考试 .questionLi / .singleQuestion）
-    const cxNodes = Array.from(doc.querySelectorAll('.TiMu, .questionLi, .singleQuestion, div[id^="sigleQuestionDiv"]'));
+    // 3) 超星学习通 DOM 解析（兼容章节测验 .TiMu、新版作业/考试 .questionLi / .mark_item / .singleQuesId）
+    const cxNodes = Array.from(doc.querySelectorAll('.TiMu, .questionLi, .singleQuestion, .mark_item, div[id^="sigleQuestionDiv"], div[class*="singleQuesId"]'));
     const topCx = cxNodes.filter(el => !cxNodes.some(other => other !== el && other.contains(el)));
     if (topCx.length > 0) {
       topCx.forEach((el, idx) => {
@@ -344,6 +368,7 @@ EXTRACT_QUESTIONS_JS = r"""
         });
         const titleEl = el.querySelector('.Zy_TItle .clearfix, .Zy_TItle, .newZy_TItle, .mark_name, h3.mark_name');
         let stemHtml = cleanHtmlNode(titleEl || el.querySelector('.stem, .title'), baseHref);
+        stemHtml = stemHtml.replace(/^\s*(?:<span[^>]*>\s*)?\(\s*(?:单选|多选|判断|填空|简答|论述|计算)[^)]*?\)\s*(?:<\/span>\s*)?/i, '').trim();
         if (!stemHtml) return;
 
         let qtype = '';
@@ -353,7 +378,7 @@ EXTRACT_QUESTIONS_JS = r"""
           if (m) qtype = m[1];
         }
 
-        const optEls = Array.from(el.querySelectorAll('ul.mark_letter li, .qtDetail li, .Zy_ulTop li, .mark_answer .answer_p, .stem_answer .answerBg'));
+        const optEls = Array.from(el.querySelectorAll('ul.mark_letter li, .qtDetail li, .Zy_ulTop li, .stem_answer .answerBg, .mark_letter .answerBg'));
         const opts = [];
         for (const o of optEls) {
           const h = cleanHtmlNode(o, baseHref);
@@ -389,7 +414,63 @@ EXTRACT_QUESTIONS_JS = r"""
       continue;
     }
 
-    // 4) 雨课堂 DOM / 通用题库 DOM 兜底
+    // 4) 智慧树（知到）DOM 解析
+    const zhsNodes = Array.from(doc.querySelectorAll('.examquestions-answer, .questionBox, .examPaper_subject, .subject_item'));
+    const topZhs = zhsNodes.filter(el => !zhsNodes.some(other => other !== el && other.contains(el)));
+    if (isZhihuishuHost && topZhs.length > 0) {
+      topZhs.forEach((el, idx) => {
+        const stemEl = el.querySelector('.subject_describe, .exam-question-title, .stem, .title');
+        const stemHtml = cleanHtmlNode(stemEl || el, baseHref);
+        if (!stemHtml) return;
+        const opts = [];
+        el.querySelectorAll('.subject_node .nodeLab, .option_item, li').forEach(o => {
+          const h = cleanHtmlNode(o, baseHref);
+          if (h) opts.push({ isTrue: /isRight|correct|checked/i.test(o.className || ''), html: h });
+        });
+        const ansEl = el.querySelector('.key__ans, .correctAnswer, .answer');
+        const anaEl = el.querySelector('.answerAnalysis, .analysis');
+        items.push({
+          id: String(el.id || ('zhs:' + (idx + 1))),
+          questionType: opts.length > 0 ? '选择题' : '问答题',
+          stemHtml: stemHtml,
+          options: opts,
+          answerHtml: cleanHtmlNode(ansEl, baseHref),
+          analysisHtml: cleanHtmlNode(anaEl, baseHref),
+          chapterName: pageTitle || '智慧树测验'
+        });
+      });
+      continue;
+    }
+
+    // 5) 中国大学 MOOC DOM 解析
+    const moocNodes = Array.from(doc.querySelectorAll('.m-question, .j-question'));
+    const topMooc = moocNodes.filter(el => !moocNodes.some(other => other !== el && other.contains(el)));
+    if (topMooc.length > 0) {
+      topMooc.forEach((el, idx) => {
+        const stemEl = el.querySelector('.j-title, .qaDescription, .j-qbody');
+        const stemHtml = cleanHtmlNode(stemEl || el, baseHref);
+        if (!stemHtml) return;
+        const opts = [];
+        el.querySelectorAll('.choices li, .optionPos').forEach(o => {
+          const h = cleanHtmlNode(o, baseHref);
+          if (h) opts.push({ isTrue: /correct|right/i.test(o.className || ''), html: h });
+        });
+        const ansEl = el.querySelector('.tt2, .analysisInfo .f-f0, .j-correct');
+        const anaEl = el.querySelector('.analysisInfo .f-fc6, .j-analysis');
+        items.push({
+          id: String(el.id || ('mooc:' + (idx + 1))),
+          questionType: opts.length > 0 ? '选择题' : '问答题',
+          stemHtml: stemHtml,
+          options: opts,
+          answerHtml: cleanHtmlNode(ansEl, baseHref),
+          analysisHtml: cleanHtmlNode(anaEl, baseHref),
+          chapterName: pageTitle || '中国大学MOOC'
+        });
+      });
+      continue;
+    }
+
+    // 6) 雨课堂 DOM / 通用题库 DOM 兜底
     const yktNodes = Array.from(doc.querySelectorAll('.subject-item, .problem-item, .question-item, .exam-item, .exercise-item, [class*="question-item"]'));
     const topYkt = yktNodes.filter(el => !yktNodes.some(other => other !== el && other.contains(el)));
     if (topYkt.length > 0) {
@@ -417,17 +498,6 @@ EXTRACT_QUESTIONS_JS = r"""
     }
   }
 
-  // 若发现外部 TTF URL 且尚未解析 cmap，尝试同源拉取解析
-  if (apiFontUrl && secretCodepoints.size === 0) {
-    try {
-      const r = await fetch(apiFontUrl);
-      if (r.ok) {
-        const buf = new Uint8Array(await r.arrayBuffer());
-        parseTtfCmap(buf).forEach(cp => secretCodepoints.add(cp));
-      }
-    } catch (e) {}
-  }
-
   // 仅渲染实际在提取结果中出现过的混淆字符（每字 64x64 黑字白底，供端侧 ONNX 精确还原）
   const usedChars = new Set();
   const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, '');
@@ -437,7 +507,7 @@ EXTRACT_QUESTIONS_JS = r"""
     for (const b of blobs) {
       for (const ch of b) {
         const cp = ch.codePointAt(0);
-        if (cp > 127 && (secretCodepoints.has(cp) || secretCharTexts.has(ch))) {
+        if (cp > 127 && (secretCodepoints.has(cp) || secretCharTexts.has(ch) || (cp >= 0xE000 && cp <= 0xF8FF))) {
           usedChars.add(ch);
         }
       }
@@ -465,7 +535,7 @@ EXTRACT_QUESTIONS_JS = r"""
     }
   }
 
-  const platform = isChaoxingHost ? '超星学习通' : (isYuketangHost ? '雨课堂' : '网页捕获');
+  const platform = isChaoxingHost ? '超星学习通' : (isYuketangHost ? '雨课堂' : (isZhihuishuHost ? '智慧树' : (isMoocHost ? '中国大学MOOC' : '网页捕获')));
   return JSON.stringify({
     ok: items.length > 0,
     error: items.length > 0 ? '' : '当前页面未检测到题目节点，请进入具体的“作业/测验/练习”详情页后再提取',
@@ -575,11 +645,11 @@ def _clean_captured_html(raw: str) -> str:
         return sanitize_rich_html(text)
     except ValueError as exc:
         msg = str(exc)
-        if "图片来源不在允许域" in msg:
+        if "图片来源不在允许域" in msg or "暂不支持富文本标签" in msg:
             raise
-        # 对第三方的非关键容器标签（如 label / figure / fieldset）退化为保留图文的安全 HTML/文本
-        plain = html_lib.unescape(re.sub(r"<(?!img\b)[^>]+>", "", text, flags=re.I)).strip()
-        return plain or html_lib.escape(re.sub(r"<[^>]+>", "", text)).strip()
+        # 若仅因纯容器导致无可见内容，剥离所有标签并 HTML 转义返回，绝不放行未消毒 <img>
+        stripped = re.sub(r"<[^>]+>", "", text).strip()
+        return html_lib.escape(stripped) if stripped else ""
 
 
 def _strip_leading_opt_prefix(opt_html: str) -> str:
@@ -596,6 +666,7 @@ def build_questions_from_capture(payload: dict[str, Any]) -> tuple[str, list[Que
     source_label = str(payload.get("sourceLabel") or payload.get("platform") or "网页捕获").strip()
 
     questions: list[Question] = []
+    seen_ids: set[str] = set()
     for idx, it in enumerate(payload.get("items") or [], 1):
         stem_dec = apply_glyph_map_to_html(str(it.get("stemHtml") or ""), mapping)
         stem_clean = _clean_captured_html(stem_dec)
@@ -626,17 +697,31 @@ def build_questions_from_capture(payload: dict[str, Any]) -> tuple[str, list[Que
         ana_dec = apply_glyph_map_to_html(str(it.get("analysisHtml") or ""), mapping)
         ana_clean = _clean_captured_html(ana_dec)
 
-        qtype = raw_qtype or ("多选题" if len(re.findall(r"[A-H]", ans_clean)) > 1 and opts else ("单选题" if opts else "简答题"))
+        ans_plain = re.sub(r"<[^>]+>", "", ans_clean).strip().upper()
+        standalone_letters = (
+            [c for c in ans_plain if "A" <= c <= "H"]
+            if re.fullmatch(r"[A-H\s,、;；/|]+", ans_plain)
+            else re.findall(r"(?<![A-Za-z0-9])([A-H])(?![A-Za-z0-9])", ans_plain)
+        )
+        qtype = raw_qtype or ("多选题" if len(standalone_letters) > 1 and opts else ("单选题" if opts else "简答题"))
         choice = is_choice_question(qtype) or bool(opts)
         if choice and opts and not any(o.is_true for o in opts):
-            letters = set(re.findall(r"[A-H]", re.sub(r"<[^>]+>", "", ans_clean).upper()))
+            letters = set(standalone_letters)
             if letters:
                 opts = [Option(is_true=(chr(ord("A") + i) in letters), html=o.html) for i, o in enumerate(opts)]
+
+        raw_qid = str(it.get("id") or "").strip() or f"web:{idx}"
+        qid = raw_qid
+        seq = 2
+        while qid in seen_ids:
+            qid = f"{raw_qid}_{seq}"
+            seq += 1
+        seen_ids.add(qid)
 
         chap = apply_glyph_map_to_html(str(it.get("chapterName") or title), mapping).strip() or title
         questions.append(
             Question(
-                id=str(it.get("id") or f"web:{idx}"),
+                id=qid,
                 question_type=qtype,
                 subject_html=stem_clean,
                 answer=ans_clean,

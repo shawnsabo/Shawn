@@ -310,7 +310,8 @@ class CctrApiClient {
 
         val stem = Integrity.decodeRichContent(raw.optString("subjecthtml_svg", ""))
         require(stem.isNotBlank()) { "题目 $qid 缺少题干" }
-        val answerHtml = Integrity.decodeRichContent(raw.optString("answerhtml_svg", ""))
+        val rawAnswerHtml = Integrity.decodeRichContent(raw.optString("answerhtml_svg", ""))
+        val answerHtml = if (Integrity.hasVisibleRichContent(rawAnswerHtml)) rawAnswerHtml else ""
         val rawAnalysisHtml = Integrity.decodeRichContent(raw.optString("analysishtml_svg", ""))
         val analysisHtml = if (Integrity.hasVisibleRichContent(rawAnalysisHtml)) rawAnalysisHtml else ""
 
@@ -326,28 +327,50 @@ class CctrApiClient {
             for (i in 0 until optArr.length()) {
                 val o = optArr.getJSONObject(i)
                 val html = Integrity.decodeRichContent(o.optString("questionoptionhtml_svg", ""))
+                    .ifBlank { o.optString("questionoptionhtml", o.optString("content", "")).trim() }
                 require(html.isNotBlank()) { "题目 $qid 存在空选项" }
-                val isTrue = o.optString("istrue", o.optInt("istrue", 0).toString()) == "1"
+                val isTrueStr = o.optString("istrue", o.optInt("istrue", 0).toString()).trim().lowercase()
+                val isTrue = isTrueStr == "1" || isTrueStr == "true" || isTrueStr == "yes"
                 options += QuestionOption(isTrue = isTrue, html = html)
             }
         }
-        val derived = if (choice && options.isNotEmpty()) {
-            options.mapIndexedNotNull { idx, opt -> if (opt.isTrue) "${'A' + idx}" else null }.joinToString("、")
-        } else ""
+        val rawAnsStr = listOf("answer", "rightanswer", "correctanswer", "standardanswer", "referenceanswer", "right_answer", "answertext")
+            .firstNotNullOfOrNull { key ->
+                val arr = raw.optJSONArray(key)
+                val s = if (arr != null) {
+                    (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { x -> x.isNotEmpty() } }.joinToString("、")
+                } else {
+                    raw.optString(key, "").trim().takeUnless { it == "null" }.orEmpty()
+                }
+                s.takeIf { it.isNotEmpty() && (!('<' in it && '>' in it) || Integrity.hasVisibleRichContent(it)) }
+            }.orEmpty()
 
-        var answer = answerHtml.ifBlank { raw.optString("answer", "").trim() }.ifBlank { derived }
-        if (answer.isBlank() && !choice && options.isNotEmpty()) {
-            answer = if (options.size == 1) {
-                options[0].html
-            } else {
-                "<div>" + options.mapIndexed { idx, opt ->
-                    "<div><strong>（空 ${idx + 1}）</strong>${opt.html}</div>"
-                }.joinToString("") + "</div>"
+        val derived = when {
+            choice && options.isNotEmpty() -> options.mapIndexedNotNull { idx, opt -> if (opt.isTrue) "${'A' + idx}" else null }.joinToString("、")
+            !choice && options.isNotEmpty() -> {
+                val trueOpts = options.filter { it.isTrue }
+                when {
+                    trueOpts.size == 1 -> trueOpts[0].html
+                    trueOpts.isNotEmpty() -> "<div>" + trueOpts.joinToString("") { "<div>${it.html}</div>" } + "</div>"
+                    answerHtml.isBlank() && rawAnsStr.isBlank() -> {
+                        val blankAns = if (options.size == 1) {
+                            options[0].html
+                        } else {
+                            "<div>" + options.mapIndexed { idx, opt ->
+                                "<div><strong>（空 ${idx + 1}）</strong>${opt.html}</div>"
+                            }.joinToString("") + "</div>"
+                        }
+                        options = mutableListOf()
+                        hasOptions = false
+                        blankAns
+                    }
+                    else -> ""
+                }
             }
-            options = mutableListOf()
-            hasOptions = false
+            else -> ""
         }
-        require(answer.isNotBlank()) { "题目 $qid 缺少答案" }
+
+        val answer = answerHtml.ifBlank { rawAnsStr }.ifBlank { derived }.ifBlank { "（平台未提供参考答案）" }
 
         val chapId = raw.optString("chapterid", "").trim()
         val chapName = if (chapId.isNotBlank() && chapId != "0") chapterMap[chapId] ?: "未分类章节" else "未分类章节"

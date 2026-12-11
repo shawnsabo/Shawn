@@ -35,13 +35,21 @@ test*.pdf
 screenshot.png
 
 # Output & release deliverables
-~/.cctr_export/output/
+~/.cctr_export/
+.cctr_export/
 成品/
 output/
 .sessions/
 
-# Android build artifacts
+# Android & HarmonyOS build artifacts / signing secrets
 android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+*.jks
+*.keystore
+harmonyos/.hvigor/
+harmonyos/build/
+harmonyos/entry/build/
+harmonyos/oh_modules/
+harmonyos/entry/oh_modules/

@@ -1,17 +1,22 @@
 @echo off
 chcp 65001 >nul
 setlocal
-echo === 安装/同步桌面版依赖（含 SOCKS5 与完整运行时组件） ===
+cd /d "%~dp0.."
+
+echo === 1/3 Sync venv dependencies ===
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
+if errorlevel 1 exit /b 1
 
-echo === 清理宿主 PATH 干扰后打包纯净单文件桌面端 (PyInstaller Spec) ===
-set "PATH=C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
+echo === 2/3 Build standalone onefile desktop EXE ===
+set "PATH=%SystemRoot%\System32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SystemRoot%\System32\WindowsPowerShell\v1.0"
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm CCTRCloudExportDesktop.spec
+if errorlevel 1 exit /b 1
 
-if exist dist\CCTRCloudExportDesktop.exe (
-    copy /Y dist\CCTRCloudExportDesktop.exe 成品\CCTRCloudExportDesktop.exe >nul
-    echo 打包完成: 成品\CCTRCloudExportDesktop.exe
-) else (
-    echo 打包失败: 未生成 dist\CCTRCloudExportDesktop.exe
-    exit /b 1
-)
+echo === 3/3 Copy outputs to 成品 ===
+if not exist "成品" mkdir "成品"
+if not exist dist\CCTRCloudExportDesktop.exe exit /b 1
+copy /Y dist\CCTRCloudExportDesktop.exe "成品\CCTRCloudExportDesktop.exe" >nul
+if errorlevel 1 exit /b 1
+copy /Y dist\CCTRCloudExportDesktop.exe "成品\知卷AI备考工坊_v6.0.0_绿色免安装版.exe" >nul
+if errorlevel 1 echo WARN: target portable exe may be locked in use; dist\CCTRCloudExportDesktop.exe is updated.
+echo Build done: dist\CCTRCloudExportDesktop.exe

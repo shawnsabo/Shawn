@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import html as html_lib
 import io
 import json
@@ -13,7 +14,7 @@ from typing import Optional
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
-from .integrity import is_choice_question, validate_questions
+from .integrity import is_choice_question, sanitize_rich_html, validate_questions
 from .models import ChapterType, Option, Practice, Question, QuestionType
 
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -93,7 +94,19 @@ def _clean_xml_text(s: object) -> str:
 def html_to_plain_text(raw: str) -> str:
     if not raw:
         return ""
-    s = str(raw).replace("\r\n", "\n").replace("\r", "\n")
+    s = raw if isinstance(raw, str) else str(raw)
+    if "<" not in s and "&" not in s:
+        if "\r" in s:
+            s = s.replace("\r\n", "\n").replace("\r", "\n")
+        if "\xa0" in s:
+            s = s.replace("\xa0", " ")
+        if "\n" not in s:
+            return s.strip()
+        joined = "\n".join(ln.strip() for ln in s.split("\n"))
+        if "\n\n\n" in joined:
+            joined = _MULTI_NL_RE.sub("\n\n", joined)
+        return joined.strip()
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
     has_img = bool(_IMG_TAG_RE.search(s))
     s = _TAG_BLOCK_RE.sub("\n", s)
     s = _IMG_TAG_RE.sub(" [图片] ", s)
@@ -107,8 +120,14 @@ def html_to_plain_text(raw: str) -> str:
 
 
 def normalize_choice_answer_letters(ans: str) -> str:
-    raw_plain = html_to_plain_text(ans)
-    letters = sorted(set(re.findall(r"[A-Z]", raw_plain.upper())))
+    raw_plain = html_to_plain_text(ans).strip()
+    if not raw_plain:
+        return ""
+    up = raw_plain.upper()
+    if re.fullmatch(r"[A-Z\s,、;；/|]+", up):
+        letters = sorted(set(re.findall(r"[A-Z]", up)))
+    else:
+        letters = sorted(set(re.findall(r"(?<![A-Za-z0-9])([A-Z])(?![A-Za-z0-9])", up)))
     return "".join(letters) if letters else raw_plain
 
 
@@ -149,11 +168,13 @@ def export_questions_to_xlsx(
     out_path = Path(xlsx_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    headers = ["题型", "题干", "选项A", "选项B", "选项C", "选项D", "选项E", "选项F", "选项G", "选项H", "答案", "解析", "章节", "学科"]
+    opt_cols = min(26, max([8] + [len(q.options) for q in items]))
+    opt_headers = [f"选项{chr(ord('A') + i)}" for i in range(opt_cols)]
+    headers = ["题型", "题干", *opt_headers, "答案", "解析", "章节", "学科"]
     rows: list[list[str]] = [headers]
     for q in items:
         opts, ans, ana = _strip_variant_answer_if_needed(q, variant)
-        opt_cells = [html_to_plain_text(opts[i].html) if i < len(opts) else "" for i in range(8)]
+        opt_cells = [html_to_plain_text(opts[i].html) if i < len(opts) else "" for i in range(opt_cols)]
         if variant == "withoutAnswers":
             ans_cell = ""
             ana_cell = ""
@@ -190,16 +211,20 @@ def export_questions_to_xlsx(
             )
         row_xml_parts.append(f'<row r="{r_idx}">{"".join(cells_xml)}</row>')
 
+    ans_col_i = 3 + opt_cols
+    ana_col_i = 4 + opt_cols
+    meta_start_i = 5 + opt_cols
+    meta_end_i = 6 + opt_cols
     sheet_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
         '<cols>'
         '<col min="1" max="1" width="12" customWidth="1"/>'
         '<col min="2" max="2" width="48" customWidth="1"/>'
-        '<col min="3" max="10" width="22" customWidth="1"/>'
-        '<col min="11" max="11" width="18" customWidth="1"/>'
-        '<col min="12" max="12" width="36" customWidth="1"/>'
-        '<col min="13" max="14" width="18" customWidth="1"/>'
+        f'<col min="3" max="{2 + opt_cols}" width="22" customWidth="1"/>'
+        f'<col min="{ans_col_i}" max="{ans_col_i}" width="18" customWidth="1"/>'
+        f'<col min="{ana_col_i}" max="{ana_col_i}" width="36" customWidth="1"/>'
+        f'<col min="{meta_start_i}" max="{meta_end_i}" width="18" customWidth="1"/>'
         '</cols>'
         f'<sheetData>{"".join(row_xml_parts)}</sheetData>'
         '</worksheet>'
@@ -252,9 +277,104 @@ def export_questions_to_xlsx(
         zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
         zf.writestr("_rels/.rels", root_rels.encode("utf-8"))
         zf.writestr("xl/workbook.xml", workbook_xml.encode("utf-8"))
-        zf.writestr("xl/_rels/workbook.rels", workbook_rels.encode("utf-8"))
+        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels.encode("utf-8"))
         zf.writestr("xl/styles.xml", styles_xml.encode("utf-8"))
         zf.writestr("xl/worksheets/sheet1.xml", sheet_xml.encode("utf-8"))
+    return out_path
+
+
+def _wxml_para(
+    text: str,
+    *,
+    bold: bool = False,
+    color: str = "141413",
+    size_half_pt: int = 21,
+    spacing_after: int = 80,
+    indent_left: int = 0,
+) -> str:
+    clean = _clean_xml_text(text)
+    ppr = [f'<w:spacing w:after="{spacing_after}" w:line="320" w:lineRule="auto"/>']
+    if indent_left:
+        ppr.append(f'<w:ind w:left="{indent_left}"/>')
+    rpr = (
+        '<w:rPr><w:rFonts w:ascii="Microsoft YaHei" w:eastAsia="Microsoft YaHei" w:hAnsi="Microsoft YaHei"/>'
+        f'<w:color w:val="{color}"/><w:sz w:val="{size_half_pt}"/><w:szCs w:val="{size_half_pt}"/>'
+        + ("<w:b/>" if bold else "")
+        + "</w:rPr>"
+    )
+    lines = clean.split("\n")
+    runs: list[str] = []
+    for i, ln in enumerate(lines):
+        runs.append(f'<w:r>{rpr}<w:t xml:space="preserve">{xml_escape(ln)}</w:t></w:r>')
+        if i < len(lines) - 1:
+            runs.append("<w:r><w:br/></w:r>")
+    return f'<w:p><w:pPr>{"".join(ppr)}</w:pPr>{"".join(runs)}</w:p>'
+
+
+def export_questions_to_docx(
+    questions: list[Question],
+    docx_path: str | Path,
+    variant: str = "withAnswersRed",
+    title: str = "题库",
+) -> Path:
+    """将题库导出为标准 Word (.docx) 文档，完整支持朱批红标与无答案自测。"""
+    items = validate_questions(questions)
+    out_path = Path(docx_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    body: list[str] = [
+        _wxml_para(title or "题库", bold=True, size_half_pt=32, spacing_after=100),
+        _wxml_para(f"共 {len(items)} 道题 · 知卷 AI 备考工坊导出", color="57544E", size_half_pt=19, spacing_after=160),
+    ]
+    for idx, q in enumerate(items, 1):
+        opts, ans, ana = _strip_variant_answer_if_needed(q, variant)
+        body.append(_wxml_para(f"第 {idx} 题（{q.question_type} · {q.chapter_name or '未分类'}）", bold=True, size_half_pt=21, spacing_after=40))
+        body.append(_wxml_para(html_to_plain_text(q.subject_html), size_half_pt=21, spacing_after=60))
+        if q.has_options and opts:
+            for oi, opt in enumerate(opts):
+                lbl = f"{chr(ord('A') + oi)}. " if (q.is_choice or is_choice_question(q.question_type)) else "• "
+                is_red = bool(opt.is_true and variant == "withAnswersRed")
+                body.append(
+                    _wxml_para(
+                        f"{lbl}{html_to_plain_text(opt.html)}",
+                        bold=is_red,
+                        color="B91C1C" if is_red else "141413",
+                        size_half_pt=20,
+                        indent_left=320,
+                        spacing_after=40,
+                    )
+                )
+        if variant != "withoutAnswers":
+            ans_txt = html_to_plain_text(ans)
+            if not ans_txt and opts and (q.is_choice or is_choice_question(q.question_type)):
+                ans_txt = "".join(chr(ord("A") + oi) for oi, o in enumerate(opts) if o.is_true)
+            body.append(_wxml_para(f"【答案】{ans_txt}", bold=True, color="047857", size_half_pt=20, spacing_after=40))
+            ana_txt = html_to_plain_text(ana)
+            if ana_txt:
+                body.append(_wxml_para(f"【解析】{ana_txt}", color="475569", size_half_pt=19, spacing_after=120))
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f'<w:body>{"".join(body)}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1020" w:right="1020" w:bottom="1020" w:left="1020"/></w:sectPr></w:body></w:document>'
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '</Types>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '</Relationships>'
+    )
+    with zipfile.ZipFile(str(out_path), "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types.encode("utf-8"))
+        zf.writestr("_rels/.rels", rels.encode("utf-8"))
+        zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
     return out_path
 
 
@@ -262,15 +382,29 @@ def _anki_clean(s: str) -> str:
     return str(s or "").replace("\t", "    ").replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
 
 
+def _safe_anki_html(raw: str) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    if "<" not in txt:
+        return html_lib.escape(txt)
+    try:
+        return sanitize_rich_html(txt)
+    except ValueError:
+        stripped = re.sub(r"<[^>]+>", "", txt).strip()
+        return html_lib.escape(stripped) if stripped else html_lib.escape(txt)
+
+
 def export_questions_to_anki_tsv(
     questions: list[Question],
     tsv_path: str | Path,
     title: str = "题库",
+    variant: str = "withAnswersRed",
 ) -> Path:
     items = validate_questions(questions)
     out_path = Path(tsv_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    safe_deck = str(title or "题库").replace("\t", " ").replace("\n", " ").strip() or "题库"
+    safe_deck = str(title or "题库").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip() or "题库"
     lines = [
         "#separator:tab",
         "#html:true",
@@ -278,18 +412,21 @@ def export_questions_to_anki_tsv(
         "#tags column:4",
     ]
     for q in items:
-        stem_html = q.subject_html if "<" in q.subject_html else html_lib.escape(q.subject_html)
+        stem_html = _safe_anki_html(q.subject_html)
         front_parts = [f"<b>[{html_lib.escape(q.question_type)}]</b> {stem_html}"]
         if q.has_options and q.options:
             for idx, opt in enumerate(q.options):
                 lbl = f"{chr(ord('A') + idx)}. " if (q.is_choice or is_choice_question(q.question_type)) else ""
-                opt_body = opt.html if "<" in opt.html else html_lib.escape(opt.html)
+                opt_body = _safe_anki_html(opt.html)
                 front_parts.append(f"{lbl}{opt_body}")
-        ans_html = q.answer if "<" in q.answer else html_lib.escape(q.answer)
-        back_parts = [f"<b>答案：</b>{ans_html}"]
-        if q.analysis_html.strip():
-            ana_html = q.analysis_html if "<" in q.analysis_html else html_lib.escape(q.analysis_html)
-            back_parts.append(f"<b>解析：</b>{ana_html}")
+        if variant == "withoutAnswers":
+            back_parts = ["<b>答案：</b>（无答案自测模式已隐藏）"]
+        else:
+            ans_html = _safe_anki_html(q.answer)
+            back_parts = [f"<b>答案：</b>{ans_html}"]
+            if q.analysis_html.strip():
+                ana_html = _safe_anki_html(q.analysis_html)
+                back_parts.append(f"<b>解析：</b>{ana_html}")
         source = f"{q.subject_name} / {q.chapter_name}"
         tags = " ".join(
             re.sub(r"\s+", "_", seg.strip())
@@ -299,7 +436,7 @@ def export_questions_to_anki_tsv(
         lines.append("\t".join([
             _anki_clean("<br>".join(front_parts)),
             _anki_clean("<br>".join(back_parts)),
-            _anki_clean(source),
+            _anki_clean(html_lib.escape(source)),
             tags,
         ]))
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -533,12 +670,29 @@ def _rows_to_questions(rows: list[list[str]], title: str) -> list[Question]:
     return out
 
 
+_MAX_OFFICE_XML_BYTES = 16 * 1024 * 1024
+
+
+def _parse_zip_xml_safely(zf: zipfile.ZipFile, name: str) -> ET.Element:
+    info = zf.getinfo(name)
+    if info.file_size > _MAX_OFFICE_XML_BYTES:
+        raise ValueError(f"文档成员 {name} 体积超出安全上限 ({info.file_size} bytes)")
+    with zf.open(info, "r") as fp:
+        raw = fp.read(_MAX_OFFICE_XML_BYTES + 1)
+    if len(raw) > _MAX_OFFICE_XML_BYTES:
+        raise ValueError(f"文档成员 {name} 解压后体积超出安全上限")
+    head = raw[:4096].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ValueError(f"文档成员 {name} 包含不允许的 DTD/实体声明")
+    return ET.fromstring(raw)
+
+
 def import_xlsx_bytes(raw_bytes: bytes, title: str) -> list[Question]:
     with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
         names = set(zf.namelist())
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = _parse_zip_xml_safely(zf, "xl/sharedStrings.xml")
             for si in ss_root:
                 texts = [t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"]
                 shared_strings.append("".join(texts))
@@ -546,7 +700,7 @@ def import_xlsx_bytes(raw_bytes: bytes, title: str) -> list[Question]:
         sheet_names = sorted(n for n in names if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
         if not sheet_names:
             return []
-        ws_root = ET.fromstring(zf.read(sheet_names[0]))
+        ws_root = _parse_zip_xml_safely(zf, sheet_names[0])
         rows: list[list[str]] = []
         for row_el in ws_root.iter():
             if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
@@ -583,7 +737,7 @@ def _docx_bytes_to_text(raw_bytes: bytes) -> str:
     with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
         if "word/document.xml" not in zf.namelist():
             return ""
-        root = ET.fromstring(zf.read("word/document.xml"))
+        root = _parse_zip_xml_safely(zf, "word/document.xml")
     lines: list[str] = []
     for p_el in root.iter():
         if not (p_el.tag.endswith("}p") or p_el.tag == "p"):
@@ -880,6 +1034,16 @@ def _import_csv_or_tsv(text: str, title: str, delimiter: str) -> list[Question]:
     return _rows_to_questions(rows, title)
 
 
+def _read_text_with_fallback(p: Path) -> str:
+    raw = p.read_bytes()
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def import_questions_from_file(path: str | Path, default_subject: str = "") -> tuple[str, list[Question]]:
     p = Path(path)
     title = default_subject or p.stem or "导入题库"
@@ -890,13 +1054,13 @@ def import_questions_from_file(path: str | Path, default_subject: str = "") -> t
         text = _docx_bytes_to_text(p.read_bytes())
         qs = parse_structured_text_questions(text, title)
     elif ext == ".json":
-        title, qs = parse_json_questions(p.read_text(encoding="utf-8-sig"), title)
+        title, qs = parse_json_questions(_read_text_with_fallback(p), title)
     elif ext in (".csv", ".tsv"):
-        raw = p.read_text(encoding="utf-8-sig")
+        raw = _read_text_with_fallback(p)
         delim = "\t" if ext == ".tsv" or raw.startswith("#separator:tab") else ","
         qs = _import_csv_or_tsv(raw, title, delim)
     elif ext in (".txt", ".md", ".markdown"):
-        qs = parse_structured_text_questions(p.read_text(encoding="utf-8-sig"), title)
+        qs = parse_structured_text_questions(_read_text_with_fallback(p), title)
     else:
         raise ValueError(f"暂不支持的文件格式：{ext}（支持 .xlsx / .docx / .txt / .md / .json / .csv / .tsv）")
 
@@ -914,14 +1078,29 @@ def _banks_dir() -> Path:
     return d
 
 
+_SAFE_BANK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _safe_bank_path(bank_id: str) -> Path:
+    bid = str(bank_id or "").strip()
+    if not _SAFE_BANK_ID_RE.fullmatch(bid):
+        raise ValueError(f"非法的本地题库标识符：{bank_id!r}")
+    root = _banks_dir().resolve()
+    target = (root / f"{bid}.json").resolve()
+    if target.parent != root:
+        raise ValueError(f"非法的本地题库路径：{bank_id!r}")
+    return target
+
+
 def save_local_bank(title: str, source_label: str, questions: list[Question], bank_id: Optional[str] = None) -> Practice:
     items = validate_questions(questions)
-    bid = bank_id or uuid.uuid4().hex[:12]
+    bid = (bank_id or uuid.uuid4().hex[:12]).strip()
     clean_title = (title or "未命名题库").strip() or "未命名题库"
     clean_source = (source_label or "多平台题库").strip() or "多平台题库"
-    target = _banks_dir() / f"{bid}.json"
+    target = _safe_bank_path(bid)
     export_questions_to_json(items, target, variant="withAnswersRed", title=clean_title)
-    numeric_id = -(abs(hash(bid)) % 900_000_000 + 1000)
+    digest = int.from_bytes(hashlib.sha256(bid.encode("utf-8")).digest()[:4], "big")
+    numeric_id = -(digest % 900_000_000 + 1000)
     return Practice(
         id=numeric_id,
         courseid="__local_bank__",
@@ -940,7 +1119,7 @@ def load_local_bank_questions(
     chapters: Optional[list[ChapterType]] = None,
     question_types: Optional[list[QuestionType]] = None,
 ) -> list[Question]:
-    target = _banks_dir() / f"{bank_id}.json"
+    target = _safe_bank_path(bank_id)
     if not target.exists():
         raise FileNotFoundError(f"本地题库缓存不存在或已清理：{bank_id}")
     _, items = parse_json_questions(target.read_text(encoding="utf-8"), bank_id)

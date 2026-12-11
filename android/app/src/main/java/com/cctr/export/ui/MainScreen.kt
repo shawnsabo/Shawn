@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -23,6 +26,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -44,11 +49,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +78,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.cctr.export.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -92,21 +102,46 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private val NAV_TABS = listOf(
-    Triple(0, "01", "工作台"),
-    Triple(1, "02", "审校日志"),
-    Triple(2, "03", "本地归档")
+    Triple(0, "01", "题库导出"),
+    Triple(1, "02", "AI 备考"),
+    Triple(2, "03", "运行日志"),
+    Triple(3, "04", "我的文件")
 )
 
 private val WIZARD_STEPS = listOf(
-    Triple(1, "01", "身份接入"),
-    Triple(2, "02", "课程遴选"),
-    Triple(3, "03", "版式付印")
+    Triple(1, "01", "选择来源"),
+    Triple(2, "02", "挑选课程"),
+    Triple(3, "03", "格式导出")
 )
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
     val state by vm.state.collectAsState()
     val navTabs = NAV_TABS
+    var confirmSignOut by remember { mutableStateOf(false) }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("确认断开登录") },
+            text = { Text("将退出当前融智云考账号会话，已抓取或导入的本地题库仍会保留。") },
+            confirmButton = {
+                TextButton(onClick = { confirmSignOut = false; vm.signOut() }) {
+                    Text("确认断开", color = CctrColors.AccentSeal)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) { Text("取消") }
+            }
+        )
+    }
+
+    BackHandler(enabled = state.browserVisible || (state.activeTab == 0 && state.wizardStep > 1)) {
+        when {
+            state.browserVisible -> vm.closePlatformBrowser()
+            state.activeTab == 0 && state.wizardStep > 1 -> vm.setWizardStep(state.wizardStep - 1)
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -122,7 +157,8 @@ fun MainScreen(vm: MainViewModel) {
                     vm = vm,
                     state = state,
                     navTabs = navTabs,
-                    railWidth = if (isExpanded) 204.dp else 172.dp
+                    railWidth = if (isExpanded) 204.dp else 172.dp,
+                    onRequestSignOut = { confirmSignOut = true }
                 )
                 Box(
                     modifier = Modifier
@@ -153,7 +189,7 @@ fun MainScreen(vm: MainViewModel) {
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
-                AtelierPhoneTopBar(vm = vm, state = state)
+                AtelierPhoneTopBar(vm = vm, state = state, onRequestSignOut = { confirmSignOut = true })
                 if (state.activeTab == 0) {
                     AtelierStepperStrip(vm = vm, state = state, showSpec = false)
                 }
@@ -180,7 +216,8 @@ fun MainScreen(vm: MainViewModel) {
 private fun MainStageBody(vm: MainViewModel, state: MainUiState, isTablet: Boolean, isExpanded: Boolean) {
     when (state.activeTab) {
         0 -> WorkspaceStage(vm, state, isTablet = isTablet, isExpanded = isExpanded)
-        1 -> AuditLogsStage(vm, state, isTablet = isTablet)
+        1 -> AiStudioStage(vm, state, isTablet = isTablet)
+        2 -> AuditLogsStage(vm, state, isTablet = isTablet)
         else -> ArchiveFilesStage(state, isTablet = isTablet)
     }
 }
@@ -221,7 +258,8 @@ private fun AtelierTabletRail(
     vm: MainViewModel,
     state: MainUiState,
     navTabs: List<Triple<Int, String, String>>,
-    railWidth: Dp
+    railWidth: Dp,
+    onRequestSignOut: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -233,10 +271,22 @@ private fun AtelierTabletRail(
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AtelierRegistrationMark(Modifier.size(16.dp))
-                Text("融智印务台", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
+                Image(
+                    painter = painterResource(id = R.drawable.brand_logo),
+                    contentDescription = "知卷",
+                    modifier = Modifier.size(26.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("知卷 · AI 备考工坊", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = CctrColors.InkPrimary, maxLines = 1)
+                    Text("ZHIJUAN STUDIO · V6.0", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                }
+                Text(
+                    text = if (state.darkMode) "☀" else "☾",
+                    fontSize = 14.sp,
+                    color = CctrColors.InkSecondary,
+                    modifier = Modifier.clickable { vm.toggleDarkMode() }.padding(4.dp)
+                )
             }
-            Text("A4 TYPESETTING", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted, letterSpacing = 0.8.sp)
         }
         Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
 
@@ -273,7 +323,7 @@ private fun AtelierTabletRail(
                     color = if (selected) CctrColors.InkPrimary else CctrColors.InkSecondary,
                     modifier = Modifier.weight(1f)
                 )
-                if (idx == 2 && state.savedFiles.isNotEmpty()) {
+                if (idx == 3 && state.savedFiles.isNotEmpty()) {
                     Surface(
                         color = CctrColors.BgSubtle,
                         shape = RoundedCornerShape(4.dp),
@@ -312,7 +362,7 @@ private fun AtelierTabletRail(
                             text = "断开当前会话",
                             fontSize = 11.sp,
                             color = CctrColors.InkSecondary,
-                            modifier = Modifier.clickable { vm.signOut() }
+                            modifier = Modifier.clickable { onRequestSignOut() }
                         )
                     }
                 }
@@ -343,7 +393,7 @@ private fun AtelierTabletRail(
 }
 
 @Composable
-private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState) {
+private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState, onRequestSignOut: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -359,64 +409,44 @@ private fun AtelierPhoneTopBar(vm: MainViewModel, state: MainUiState) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                AtelierRegistrationMark(Modifier.size(16.dp))
+                Image(
+                    painter = painterResource(id = R.drawable.brand_logo),
+                    contentDescription = "知卷",
+                    modifier = Modifier.size(24.dp)
+                )
                 Text(
                     text = when (state.activeTab) {
-                        0 -> "融智云考 · 印务台"
-                        1 -> "审校日志"
-                        else -> "本地归档"
+                        0 -> "知卷 · AI 备考工坊"
+                        1 -> "AI 智能复习与自测"
+                        2 -> "运行与审校日志"
+                        else -> "我的导出文件"
                     },
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     color = CctrColors.InkPrimary
                 )
             }
-            if (state.practices.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        color = CctrColors.StatusOkSoft,
-                        border = BorderStroke(1.dp, CctrColors.StatusOk.copy(alpha = 0.25f)),
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                        ) {
-                            Box(modifier = Modifier.size(5.dp).background(CctrColors.StatusOk, CircleShape))
-                            Text(state.username, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.StatusOk, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    color = CctrColors.BgSheetSoft,
+                    border = BorderStroke(1.dp, CctrColors.BorderHairline),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.clickable { vm.toggleDarkMode() }
+                ) {
+                    Text(
+                        text = if (state.darkMode) "☀ 浅色" else "☾ 深色",
+                        fontSize = 10.5.sp,
+                        color = CctrColors.InkSecondary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                    )
+                }
+                if (state.practices.isNotEmpty()) {
                     Text(
                         text = "断开",
                         fontSize = 12.sp,
                         color = CctrColors.InkSecondary,
-                        modifier = Modifier.clickable { vm.signOut() }.padding(horizontal = 4.dp, vertical = 4.dp)
+                        modifier = Modifier.clickable { onRequestSignOut() }.padding(horizontal = 4.dp, vertical = 4.dp)
                     )
-                }
-            } else {
-                Surface(
-                    color = CctrColors.BgSheetSoft,
-                    border = BorderStroke(1.dp, CctrColors.BorderHairline),
-                    shape = RoundedCornerShape(4.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .background(if (state.ocrReady) CctrColors.StatusOk else CctrColors.InkMuted, CircleShape)
-                        )
-                        Text(
-                            text = if (state.ocrReady) "ONNX 就绪" else "ONNX 加载中",
-                            fontSize = 10.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = CctrColors.InkSecondary
-                        )
-                    }
                 }
             }
         }
@@ -707,28 +737,54 @@ private fun AtelierSegmentedRow(
         shape = RoundedCornerShape(7.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            labels.forEachIndexed { idx, lbl ->
-                val sel = idx == selectedIndex
-                Surface(
-                    color = if (sel) CctrColors.BgSurface else Color.Transparent,
-                    border = if (sel) BorderStroke(1.dp, CctrColors.BorderHairline) else null,
-                    shape = RoundedCornerShape(5.dp),
-                    modifier = Modifier.weight(1f).height(34.dp).clickable { onSelect(idx) }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = lbl,
-                            fontSize = 12.sp,
-                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (sel) CctrColors.InkPrimary else CctrColors.InkSecondary,
-                            maxLines = 1
-                        )
+        if (labels.size >= 4) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                labels.forEachIndexed { idx, lbl ->
+                    val sel = idx == selectedIndex
+                    Surface(
+                        color = if (sel) CctrColors.BgSurface else Color.Transparent,
+                        border = if (sel) BorderStroke(1.dp, CctrColors.BorderHairline) else null,
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.height(34.dp).clickable { onSelect(idx) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 11.dp)) {
+                            Text(
+                                text = lbl,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) CctrColors.InkPrimary else CctrColors.InkSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(modifier = Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                labels.forEachIndexed { idx, lbl ->
+                    val sel = idx == selectedIndex
+                    Surface(
+                        color = if (sel) CctrColors.BgSurface else Color.Transparent,
+                        border = if (sel) BorderStroke(1.dp, CctrColors.BorderHairline) else null,
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.weight(1f).height(34.dp).clickable { onSelect(idx) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = lbl,
+                                fontSize = 12.sp,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) CctrColors.InkPrimary else CctrColors.InkSecondary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
         }
-
     }
 }
 
@@ -924,7 +980,7 @@ private fun QuickUtilityColumn(vm: MainViewModel, state: MainUiState) {
                         "全部归档",
                         fontSize = 11.5.sp,
                         color = CctrColors.InkSecondary,
-                        modifier = Modifier.clickable { vm.setTab(2) }.padding(horizontal = 4.dp, vertical = 2.dp)
+                        modifier = Modifier.clickable { vm.setTab(3) }.padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
@@ -1003,6 +1059,10 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                 onSelect = { idx -> vm.setSourceTab(tabs[idx]) }
             )
 
+            LaunchedEffect(state.sourceTab) {
+                vm.ensureCaptchaIfNeeded()
+            }
+
             when (state.sourceTab) {
                 SourceTab.CCTR -> {
                     AtelierTextField(
@@ -1010,6 +1070,11 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                         onValueChange = vm::updateSchoolCode,
                         label = "学校代码",
                         placeholder = "例如 u101441"
+                    )
+                    Text(
+                        text = "提示：融智云考网址中 ?school= 后的字母数字即为学校代码。",
+                        fontSize = 11.sp,
+                        color = CctrColors.InkMuted
                     )
                     AtelierTextField(
                         value = state.username,
@@ -1075,7 +1140,7 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                                     .clickable { vm.loadCaptcha() }
                             ) {
                                 when {
-                                    state.captchaLoading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 1.8.dp, color = CctrColors.InkPrimary)
+                                    state.captchaLoading -> CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 1.8.dp, color = Color(0xFF141413))
                                     captchaImage != null -> Image(
                                         bitmap = captchaImage,
                                         contentDescription = "刷新验证码",
@@ -1172,6 +1237,36 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                     )
                 }
 
+                SourceTab.ZHIHUISHU -> {
+                    Surface(
+                        color = CctrColors.BgSheetSoft,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, CctrColors.BorderHairline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("智慧树 & 中国大学MOOC 测验捕获", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
+                            Text(
+                                "支持多嵌套 iframe 与 Shadow DOM 题目自动扫描；登录后进入章节测试或作业查看页，待顶部提示检测到题目后点击「提取本页」。",
+                                fontSize = 11.5.sp,
+                                color = CctrColors.InkSecondary
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AtelierPrimaryButton(
+                            text = "打开智慧树 →",
+                            onClick = { vm.openPlatformBrowser("zhihuishu") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        AtelierPrimaryButton(
+                            text = "打开中国大学MOOC →",
+                            onClick = { vm.openPlatformBrowser("icourse163") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 SourceTab.LOCAL_FILE -> {
                     Surface(
                         color = CctrColors.BgSheetSoft,
@@ -1203,6 +1298,11 @@ private fun AtelierAuthSheet(vm: MainViewModel, state: MainUiState, modifier: Mo
                         onClick = { filePicker.launch(arrayOf("*/*")) },
                         enabled = !state.importBusy,
                         loading = state.importBusy
+                    )
+                    AtelierGhostButton(
+                        text = "✨ 免登录体验：载入 5 道演示样题",
+                        onClick = { vm.loadDemoSampleQuestions(openAiTab = false) },
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -1239,30 +1339,32 @@ private fun PracticePickerView(vm: MainViewModel, state: MainUiState, isTablet: 
         modifier = Modifier.widthIn(max = if (isTablet) 960.dp else 640.dp).fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             AtelierTextField(
                 value = state.practiceSearch,
                 onValueChange = vm::updatePracticeSearch,
                 label = "",
                 placeholder = "按课程名称、练习或教师筛选…",
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             )
-            AtelierGhostButton(
-                text = "+ 网页",
-                onClick = { vm.openPlatformBrowser("chaoxing") }
-            )
-            AtelierGhostButton(
-                text = "+ 文件",
-                onClick = { addFilePicker.launch(arrayOf("*/*")) }
-            )
-            AtelierGhostButton(
-                text = if (state.selectedPracticeIds.size == state.practices.size && state.practices.isNotEmpty()) "清空" else "全选",
-                onClick = { vm.toggleSelectAllPractices() }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AtelierGhostButton(
+                    text = "+ 网页",
+                    onClick = { vm.openPlatformBrowser("chaoxing") }
+                )
+                AtelierGhostButton(
+                    text = "+ 文件",
+                    onClick = { addFilePicker.launch(arrayOf("*/*")) }
+                )
+                AtelierGhostButton(
+                    text = if (state.selectedPracticeIds.size == state.practices.size && state.practices.isNotEmpty()) "清空" else "全选",
+                    onClick = { vm.toggleSelectAllPractices() }
+                )
+            }
         }
 
         LazyColumn(
@@ -1339,11 +1441,16 @@ private fun PracticePickerView(vm: MainViewModel, state: MainUiState, isTablet: 
                     )
                 }
                 AtelierGhostButton(text = "返回", onClick = { vm.setWizardStep(1) })
+                AtelierGhostButton(
+                    text = "✨ AI 备考",
+                    onClick = { vm.syncWorkspaceToAiStudio() },
+                    enabled = state.selectedPracticeIds.isNotEmpty()
+                )
                 AtelierPrimaryButton(
                     text = "版式与付印 →",
                     onClick = { vm.proceedToExportSettings() },
                     enabled = state.selectedPracticeIds.isNotEmpty(),
-                    modifier = Modifier.width(136.dp)
+                    modifier = Modifier.width(126.dp)
                 )
             }
         }
@@ -1528,11 +1635,15 @@ private fun ExportStatusBanner(vm: MainViewModel, state: MainUiState) {
                         AtelierPrimaryButton(
                             text = "打开成稿",
                             onClick = { openExportedFile(context, File(res.path)) },
-                            modifier = Modifier.width(108.dp)
+                            modifier = Modifier.width(104.dp)
+                        )
+                        AtelierGhostButton(
+                            text = "分享",
+                            onClick = { shareExportedFile(context, File(res.path)) }
                         )
                         AtelierGhostButton(
                             text = "查看归档",
-                            onClick = { vm.setTab(2) }
+                            onClick = { vm.setTab(3) }
                         )
                     }
                 }
@@ -1712,22 +1823,26 @@ private fun A4SpecimenPanel(state: MainUiState) {
                             }
 
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val paperInk = Color(0xFF141413)
+                                val paperSubInk = Color(0xFF44403C)
+                                val paperMutedInk = Color(0xFF6B7280)
+                                val paperHairline = Color(0xFFE5E2DC)
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("示例讲义 · 导论与计算", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
-                                    Text("210×297 mm", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                                    Text("示例讲义 · 导论与计算", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = paperInk)
+                                    Text("210×297 mm", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = paperMutedInk)
                                 }
-                                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
+                                Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(paperHairline))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("第 1 题", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
-                                    Text("(2683548)", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                                    Text("第 1 题", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = paperInk)
+                                    Text("(2683548)", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = paperMutedInk)
                                 }
                                 Text(
                                     "理想电偶极子远区辐射电场强度幅度与距离 r 的关系为（  ）。",
                                     fontSize = 11.5.sp,
-                                    color = CctrColors.InkPrimary
+                                    color = paperInk
                                 )
-                                Text("A. 与 r 成正比", fontSize = 11.5.sp, color = CctrColors.InkSecondary)
-                                Text("B. 与 1/r² 成正比", fontSize = 11.5.sp, color = CctrColors.InkSecondary)
+                                Text("A. 与 r 成正比", fontSize = 11.5.sp, color = paperSubInk)
+                                Text("B. 与 1/r² 成正比", fontSize = 11.5.sp, color = paperSubInk)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -1742,18 +1857,18 @@ private fun A4SpecimenPanel(state: MainUiState) {
                                         "C. 与 1/r 成正比",
                                         fontSize = 11.5.sp,
                                         fontWeight = if (redHighlight) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (redHighlight) CctrColors.AccentSeal else CctrColors.InkSecondary,
+                                        color = if (redHighlight) CctrColors.AccentSeal else paperSubInk,
                                         modifier = Modifier.padding(vertical = 2.dp)
                                     )
                                 }
-                                Text("D. 与 r² 成正比", fontSize = 11.5.sp, color = CctrColors.InkSecondary)
+                                Text("D. 与 r² 成正比", fontSize = 11.5.sp, color = paperSubInk)
 
                                 if (showAnswer) {
                                     Spacer(Modifier.height(2.dp))
-                                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
+                                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(paperHairline))
                                     Surface(
-                                        color = if (redHighlight) CctrColors.AccentSealSoft else CctrColors.BgCanvas,
-                                        border = BorderStroke(1.dp, if (redHighlight) CctrColors.AccentSeal.copy(alpha = 0.28f) else CctrColors.BorderHairline),
+                                        color = if (redHighlight) CctrColors.AccentSealSoft else Color(0xFFF6F5F1),
+                                        border = BorderStroke(1.dp, if (redHighlight) CctrColors.AccentSeal.copy(alpha = 0.28f) else paperHairline),
                                         shape = RoundedCornerShape(3.dp)
                                     ) {
                                         Text(
@@ -1761,7 +1876,7 @@ private fun A4SpecimenPanel(state: MainUiState) {
                                             fontSize = 10.sp,
                                             fontFamily = FontFamily.Monospace,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (redHighlight) CctrColors.AccentSeal else CctrColors.InkPrimary,
+                                            color = if (redHighlight) CctrColors.AccentSeal else paperInk,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
@@ -1931,7 +2046,15 @@ private fun ArchiveFileRowCard(context: Context, item: SavedFileUi) {
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(item.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${item.sizeKb} KB · 点击打开或分享成稿", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted, maxLines = 1)
+                Text("${item.sizeKb} KB · 点击打开预览", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted, maxLines = 1)
+            }
+            Surface(
+                color = CctrColors.BgSheetSoft,
+                border = BorderStroke(1.dp, CctrColors.LineStrong),
+                shape = RoundedCornerShape(5.dp),
+                modifier = Modifier.clickable { shareExportedFile(context, item.file) }
+            ) {
+                Text("分享", fontSize = 11.5.sp, color = CctrColors.InkPrimary, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
             }
         }
 
@@ -1949,12 +2072,22 @@ private fun decodeJsResult(raw: String?): String {
 private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    BackHandler {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            vm.closePlatformBrowser()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(CctrColors.BgCanvas)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -2042,8 +2175,10 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         databaseEnabled = true
+                        allowFileAccess = false
+                        allowContentAccess = false
                         userAgentString = WebPlatformExtractor.DESKTOP_USER_AGENT
-                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         useWideViewPort = true
                         loadWithOverviewMode = true
                         setSupportZoom(true)
@@ -2051,33 +2186,71 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
                         displayZoomControls = false
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val sch = request?.url?.scheme?.lowercase().orEmpty()
+                            return sch != "http" && sch != "https"
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript(WebPlatformExtractor.XHR_INTERCEPT_JS, null)
+                            view?.postDelayed({
+                                view.evaluateJavascript(WebPlatformExtractor.DETECT_PAGE_STATUS_JS) { raw ->
+                                    vm.updateBrowserPageHint(decodeJsResult(raw))
+                                }
+                            }, 900L)
                         }
                     }
                     webViewRef = this
                     loadUrl(state.browserInitialUrl)
                 }
+            },
+            onRelease = { wv ->
+                wv.handler?.removeCallbacksAndMessages(null)
+                wv.stopLoading()
+                wv.destroy()
             }
         )
     }
 }
 
-private fun openExportedFile(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+private fun mimeForExportFile(file: File): String {
     val n = file.name.lowercase()
-    val mime = when {
+    return when {
         n.endsWith(".zip") -> "application/zip"
         n.endsWith(".xlsx") -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        n.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        n.endsWith(".html") || n.endsWith(".htm") -> "text/html"
         n.endsWith(".tsv") -> "text/tab-separated-values"
         n.endsWith(".md") -> "text/markdown"
         n.endsWith(".json") -> "application/json"
         else -> "application/pdf"
     }
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, mime)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+}
+
+private fun openExportedFile(context: Context, file: File) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeForExportFile(file))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "打开导出成稿"))
+    }.onFailure {
+        Toast.makeText(context, "未找到可打开该格式的应用或文件不存在", Toast.LENGTH_SHORT).show()
     }
-    context.startActivity(Intent.createChooser(intent, "打开导出成稿"))
+}
+
+private fun shareExportedFile(context: Context, file: File) {
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeForExportFile(file)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "分享导出成稿"))
+    }.onFailure {
+        Toast.makeText(context, "拉起系统分享失败：${it.message ?: "请检查文件是否存在"}", Toast.LENGTH_SHORT).show()
+    }
 }

@@ -1,0 +1,13 @@
+{
+  "modelVersion": "5.0.1",
+  "name": "zhijuan-studio-harmony",
+  "version": "6.0.0",
+  "description": "知卷 · AI 备考工坊 — 纯血鸿蒙 HarmonyOS NEXT 原生端（全平台题库抓取与 AI 考点融合讲义套件）",
+  "main": "",
+  "author": "ZhiJuan Studio",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.19"
+  }
+}

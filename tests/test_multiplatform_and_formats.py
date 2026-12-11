@@ -287,3 +287,82 @@ def test_task_engine_runs_local_bank_and_new_formats(tmp_path: Path, monkeypatch
         assert rec is not None and rec.status == db.TaskStatus.SUCCESS
         assert rec.output_path.endswith(suffix)
         assert Path(rec.output_path).exists()
+
+
+def test_multidom_capture_mooc_zhihuishu_yuketang_slides_and_popup_forward():
+    from PySide6.QtCore import QEventLoop, QTimer, QUrl
+    from PySide6.QtWidgets import QApplication
+    from cctr_export.core.web_capture import DETECT_PAGE_STATUS_JS, EXTRACT_QUESTIONS_JS, PLATFORM_PRESETS
+    from cctr_export.ui.studio_web import _SingleTabWebEnginePage
+
+    assert {"chaoxing", "yuketang", "zhihuishu", "icourse163"}.issubset(set(PLATFORM_PRESETS.keys()))
+
+    app = QApplication.instance() or QApplication([])
+    _ = app
+
+    # 1. 验证雨课堂 slides[].Problem 随堂小测 JSON 提取
+    # 2. 验证超星新版 .mark_item、中国大学MOOC .m-question、智慧树 .examquestions-answer DOM 提取
+    def _run_extract(html_doc: str, base_url: str) -> dict:
+        pg = _SingleTabWebEnginePage()
+        lp = QEventLoop()
+        res: dict = {}
+
+        def _on_ld(ok: bool):
+            assert ok
+            pg.runJavaScript(
+                EXTRACT_QUESTIONS_JS,
+                lambda raw: (res.__setitem__("extract", json.loads(raw)), pg.runJavaScript(DETECT_PAGE_STATUS_JS, lambda raw2: (res.__setitem__("status", json.loads(raw2)), lp.quit()))),
+            )
+
+        pg.loadFinished.connect(_on_ld)
+        QTimer.singleShot(8000, lp.quit)
+        pg.setHtml(html_doc, QUrl(base_url))
+        lp.exec()
+        pg.deleteLater()
+        return res
+
+    res_ykt = _run_extract(
+        """<!doctype html><html><head><title>雨课堂随堂</title></head><body><script>
+        window.__cctrApiPayloads = [{
+          url: '/api/presentation/fetch',
+          data: { data: { title: '雨课堂随堂PPT测验', slides: [
+            { Problem: { ProblemID: 901, Type: 1, Body: '奈奎斯特最小采样率是最高频率的几倍？', Options: [{value:'两倍', isCorrect:true}, {value:'一倍'}], Answer: ['A'] } }
+          ] } }
+        }];</script></body></html>""",
+        "https://www.yuketang.cn/web",
+    )
+    assert res_ykt["status"]["hasQuestions"] is True and res_ykt["status"]["platformHint"] == "雨课堂"
+    assert res_ykt["extract"]["ok"] is True and "奈奎斯特" in res_ykt["extract"]["items"][0]["stemHtml"]
+
+    res_mooc = _run_extract(
+        """<!doctype html><html><head><title>MOOC测验</title></head><body>
+        <div class="m-question" id="m1">
+          <div class="j-title">TCP拥塞控制慢开始阶段拥塞窗口如何增长？</div>
+          <ul class="choices"><li class="correct">A. 指数增长</li><li>B. 线性减少</li></ul>
+          <div class="analysisInfo"><span class="f-f0">A</span><span class="f-fc6">每轮RTT翻倍</span></div>
+        </div></body></html>""",
+        "https://www.icourse163.org/learn/test",
+    )
+    assert res_mooc["status"]["platformHint"] == "中国大学MOOC" and res_mooc["status"]["estCount"] == 1
+    assert res_mooc["extract"]["ok"] is True and "TCP拥塞控制" in res_mooc["extract"]["items"][0]["stemHtml"]
+
+    res_zhs = _run_extract(
+        """<!doctype html><html><head><title>智慧树期末</title></head><body>
+        <div class="examquestions-answer" id="z1">
+          <div class="subject_describe">傅里叶变换将信号映射至何域？</div>
+          <div class="subject_node"><div class="nodeLab isRight">A. 频域</div><div class="nodeLab">B. 时域</div></div>
+          <div class="key__ans">A</div>
+        </div></body></html>""",
+        "https://www.zhihuishu.com/exam",
+    )
+    assert res_zhs["status"]["platformHint"] == "智慧树" and res_zhs["status"]["estCount"] == 1
+    assert res_zhs["extract"]["ok"] is True and "傅里叶变换" in res_zhs["extract"]["items"][0]["stemHtml"]
+
+    # 3. 验证 _SingleTabWebEnginePage.createWindow 可拦截 target=_blank
+    page = _SingleTabWebEnginePage()
+    popup = page.createWindow(0)
+    popup.setUrl(QUrl("https://www.icourse163.org/course/target"))
+    QApplication.processEvents()
+    assert "course/target" in page.url().toString()
+    page.deleteLater()
+

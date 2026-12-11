@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "6.0.0",
+  "description": "知卷 · AI 备考工坊 主模块",
+  "main": "",
+  "author": "ZhiJuan Studio",
+  "license": "MIT",
+  "dependencies": {}
+}

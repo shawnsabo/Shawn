@@ -5,6 +5,7 @@ import base64
 import gzip
 import hashlib
 import html as html_lib
+import io
 import re
 from html.parser import HTMLParser
 from typing import Iterable
@@ -20,7 +21,7 @@ _IMG_SRC_DATA_RE = re.compile(
     r"^data:image/(?:png|jpe?g|gif|webp|bmp|svg\+xml|x-icon|ico|tiff|avif|apng)(?:;[^,]*)?,",
     re.I,
 )
-_ALLOWED_IMG_HOSTS = (
+ALLOWED_IMG_HOSTS = (
     r"cctrcloud\.net|cctrcloud\.com|aliyuncs\.com|alicdn\.com|tbcdn\.cn|"
     r"chaoxing\.com|xuexitong\.com|ddfv2\.com|"
     r"yuketang\.cn|xuetangx\.com|rainclassroom\.com|myqcloud\.com|qcloud\.com|"
@@ -29,6 +30,7 @@ _ALLOWED_IMG_HOSTS = (
     r"huaweicloud\.com|ksyun\.com|volces\.com|qiniucdn\.com|clouddn\.com|"
     r"ufileos\.com|edu\.cn"
 )
+_ALLOWED_IMG_HOSTS = ALLOWED_IMG_HOSTS
 _IMG_SRC_HTTPS_RE = re.compile(
     rf"^(?:https?:)?//(?:[a-z0-9-]+\.)*(?:{_ALLOWED_IMG_HOSTS})(?::(?:80|443))?(?:/|[?#]|$)",
     re.I,
@@ -94,7 +96,7 @@ _MSO_COND_RE = re.compile(r"<!\[(?:if\b[^\]]*|endif)\]>?", re.I)
 _XML_PI_RE = re.compile(r"<\?xml\b[^>]*\?>", re.I)
 _XML_BLOCK_RE = re.compile(r"<xml\b[^>]*>.*?</xml>", re.I | re.S)
 _STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>.*?</style>", re.I | re.S)
-_TITLE_BLOCK_RE = re.compile(r"<title\b[^>]*>.*?</title>", re.I | re.S)
+_TITLE_BLOCK_RE = re.compile(r"<title\b[^>]*>.*?</title\s*>", re.I | re.S)
 _WORD_META_RE = re.compile(r"<meta\b[^>]*>", re.I)
 _WORD_LINK_RE = re.compile(
     r"""<link\b[^>]*\brel\s*=\s*["']?(?:File-List|Edit-Time-Data|themeData|colorSchemeMapping|dataStore|Original-File)\b[^>]*>""",
@@ -147,7 +149,7 @@ VERIFY_AND_SLICE_JS = r"""
 
     const src = image.getAttribute('src') || '';
     const isSvgData = /^data:image\/svg\+xml/i.test(src);
-    const host = image.closest('article, .option-body, .content') || document.body;
+    const host = image.closest('article, .option-body, .content, .board-fig') || document.body;
     const availW = Math.max(220, Math.floor((host.getBoundingClientRect().width || document.body.getBoundingClientRect().width || 640) - 2));
     const natW = image.naturalWidth;
     const natH = image.naturalHeight;
@@ -272,7 +274,8 @@ def decode_rich_content(value: object) -> str:
         raise ValueError("题目内容 Base64 编码无效，无法确认内容完整")
     try:
         compressed = base64.b64decode(compact, validate=True)
-        raw = gzip.decompress(compressed)
+        with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as gz:
+            raw = gz.read(_MAX_GZIP_BYTES + 1)
     except Exception as exc:
         raise ValueError(f"题目内容解压失败: {exc}") from exc
     if len(raw) > _MAX_GZIP_BYTES:
@@ -335,6 +338,8 @@ class _StrictHtmlSanitizer(HTMLParser):
         self.has_visible_content = False
         self._source_lower = source_lower
         self._escaped_unknown_stack: list[str] = []
+        self._svg_depth = 0
+        self._math_depth = 0
 
     def _emit_literal(self, text: str) -> None:
         if _ZERO_WIDTH_RE.sub("", text):
@@ -347,8 +352,11 @@ class _StrictHtmlSanitizer(HTMLParser):
             raise ValueError(f"暂不支持富文本标签：<{raw_t}>")
         if raw_t in _UNWRAP_TAGS or _NS_TAG_RE.match(raw_t):
             return
-        # 若 <tag ...> 含非 ASCII 裸属性（如数学公式 "a<b 且 b>0" 被误解析为 <b 且 b>），按字面比较表达式转义保留
-        if attrs and any((not k.isascii() and v is None) for k, v in attrs):
+        # 若 <tag ...> 含非 ASCII 裸属性或代码运算符/不等式裸特征（如 "a<b 且 b>0" / "0<i && i<n"），按字面比较表达式转义保留
+        if attrs and any(
+            (v is None and (not k.isascii() or re.search(r"[&|;()=<>+\-*/]", k) or (raw_t in ("b", "i", "u", "s", "p", "q", "a") and k.lower() not in ("disabled", "hidden", "checked", "selected"))))
+            for k, v in attrs
+        ):
             self._emit_literal(self.get_starttag_text() or f"<{tag}>")
             return
 
@@ -379,6 +387,13 @@ class _StrictHtmlSanitizer(HTMLParser):
         t = _ALIAS_TAGS.get(raw_t, raw_t)
         is_math = t in _MATHML_TAGS
         is_svg = t in _SVG_TAGS
+        if t in ("title", "desc") and self._svg_depth <= 0 and self._math_depth <= 0:
+            # 顶层 <title>/<desc> 不应写入 HTML <body>（会触发 HTML5 解析器 RCDATA 吞噬全文）
+            return
+        if t == "svg":
+            self._svg_depth += 1
+        elif t == "math":
+            self._math_depth += 1
         if t not in _ALLOWED_TAGS and not is_math and not is_svg:
             # 未知非危险标签：区分 C++/Java 头文件与泛型代码文本（如 <stdio.h>、<int>、未闭合 <T>） vs 纯包裹容器标签
             has_close = f"</{raw_t}>" in self._source_lower
@@ -455,6 +470,12 @@ class _StrictHtmlSanitizer(HTMLParser):
             self.out.append("</span>")
             return
         t = _ALIAS_TAGS.get(raw_t, raw_t)
+        if t == "svg" and self._svg_depth > 0:
+            self._svg_depth -= 1
+        elif t == "math" and self._math_depth > 0:
+            self._math_depth -= 1
+        elif t in ("title", "desc") and self._svg_depth <= 0 and self._math_depth <= 0:
+            return
         if t not in _ALLOWED_TAGS and t not in _MATHML_TAGS and t not in _SVG_TAGS:
             if raw_t in self._escaped_unknown_stack:
                 self._escaped_unknown_stack.remove(raw_t)
@@ -477,6 +498,8 @@ class _StrictHtmlSanitizer(HTMLParser):
         try:
             cp = int(name[1:], 16) if name.lower().startswith("x") else int(name, 10)
         except ValueError:
+            cp = -1
+        if not (0 <= cp <= 0x10FFFF):
             cp = -1
         if cp not in _BLANK_CODEPOINTS and not (cp >= 0 and chr(cp).isspace()):
             self.has_visible_content = True
@@ -537,8 +560,6 @@ def validate_questions(questions: Iterable[Question]) -> list[Question]:
         seen_ids.add(q.id)
         if not (q.subject_html or "").strip():
             raise ValueError(f"第 {idx} 题（ID={q.id}）缺少题干")
-        if not (q.answer or "").strip():
-            raise ValueError(f"第 {idx} 题（ID={q.id}）缺少答案")
         if q.is_choice and len(q.options) > 26:
             raise ValueError(f"第 {idx} 题（ID={q.id}）选项超过 26 个，无法分配选项字母")
         for opt_idx, opt in enumerate(q.options):
@@ -584,7 +605,10 @@ def build_export_document_html(
 
         answer_block = ""
         if variant != "withoutAnswers":
-            ans_rendered, ans_rich = _render_text_or_html(q.answer)
+            if has_visible_rich_content(q.answer or ""):
+                ans_rendered, ans_rich = _render_text_or_html(q.answer)
+            else:
+                ans_rendered, ans_rich = html_lib.escape("（平台未提供参考答案）"), False
             ans_cls = "content rich" if ans_rich else "content"
             answer_block = f'<div class="label">答案</div><div class="{ans_cls}">{ans_rendered}</div>'
 
