@@ -278,7 +278,7 @@ private fun AtelierTabletRail(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text("知卷 · AI 备考工坊", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = CctrColors.InkPrimary, maxLines = 1)
-                    Text("ZHIJUAN STUDIO · V5.5", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                    Text("ZHIJUAN STUDIO · V6.0", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
                 }
                 Text(
                     text = if (state.darkMode) "☀" else "☾",

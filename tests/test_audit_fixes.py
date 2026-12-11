@@ -417,8 +417,8 @@ def test_sprint1_4_formats_and_version_and_security_regressions(tmp_path: Path):
         export_knowledge_to_xlsx,
     )
 
-    assert cctr_export.__version__ == "5.5.0"
-    assert list_registered_plugins()[0]["version"] == "5.5.0"
+    assert cctr_export.__version__ == "6.0.0"
+    assert list_registered_plugins()[0]["version"] == "6.0.0"
 
     with pytest.raises(ValueError):
         save_local_bank("evil", "test", [Question(id="1", question_type="单选题", subject_html="<p>Q</p>", answer="A", has_options=True, options=[Option(True, "opt")], is_choice=True)], bank_id="../evil")

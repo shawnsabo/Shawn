@@ -1,4 +1,4 @@
-"""Android (Jetpack Compose + HarmonyOS 4 EasyGo) & HarmonyOS NEXT (Stage / ArkTS) v5.5 跨端完整性测试"""
+"""Android (Jetpack Compose + HarmonyOS 4 EasyGo) & HarmonyOS NEXT (Stage / ArkTS) v6.0 跨端完整性测试"""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_android_v55_brand_adaptive_icons_easygo_and_sync_extractor():
     and_root = ROOT / "android" / "app"
     gradle = (and_root / "build.gradle.kts").read_text(encoding="utf-8")
-    assert 'versionName = "5.5.0"' in gradle
+    assert 'versionName = "6.0.0"' in gradle
 
     strings_xml = (and_root / "src/main/res/values/strings.xml").read_text(encoding="utf-8")
     assert "知卷 · AI 备考工坊" in strings_xml
@@ -59,7 +59,7 @@ def test_harmonyos_next_stage_manifests_layered_icons_and_strict_arkts():
 
     app_cfg = json.loads((hm / "AppScope/app.json5").read_text(encoding="utf-8"))["app"]
     assert app_cfg["bundleName"] == "com.zhijuan.studio.hm"
-    assert app_cfg["versionName"] == "5.5.0"
+    assert app_cfg["versionName"] == "6.0.0"
 
     mod_cfg = json.loads((hm / "entry/src/main/module.json5").read_text(encoding="utf-8"))["module"]
     assert set(mod_cfg["deviceTypes"]) == {"phone", "tablet", "2in1"}

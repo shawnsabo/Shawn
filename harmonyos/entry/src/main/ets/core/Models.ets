@@ -1,5 +1,5 @@
 /**
- * 知卷 · AI 备考工坊 (ZhiJuan Studio v5.5.0) — HarmonyOS NEXT ArkTS 强类型数据模型
+ * 知卷 · AI 备考工坊 (ZhiJuan Studio v6.0.0) — HarmonyOS NEXT ArkTS 强类型数据模型
  */
 
 export class QuestionOption {

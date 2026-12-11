@@ -1,5 +1,5 @@
 /**
- * 知卷 · AI 备考工坊 (ZhiJuan Studio v5.5.0) — HarmonyOS NEXT 原生自适应主界面
+ * 知卷 · AI 备考工坊 (ZhiJuan Studio v6.0.0) — HarmonyOS NEXT 原生自适应主界面
  * 适配鸿蒙直板机 (Mate / Pura)、折叠屏 (Mate X)、平板 (MatePad) 与鸿蒙电脑 (2in1 MateBook)。
  */
 import { common, Want } from '@kit.AbilityKit';
@@ -638,7 +638,7 @@ struct Index {
               .fontSize(15)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.inkPrimary())
-            Text('ZHIJUAN STUDIO · HARMONYOS NEXT V5.5')
+            Text('ZHIJUAN STUDIO · HARMONYOS NEXT V6.0')
               .fontSize(9.5)
               .fontColor(this.inkMuted())
           }

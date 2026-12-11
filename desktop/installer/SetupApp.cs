@@ -13,15 +13,15 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("知卷 · AI 备考工坊 安装程序")]
 [assembly: AssemblyProduct("知卷 · AI 备考工坊")]
-[assembly: AssemblyVersion("5.5.0.0")]
-[assembly: AssemblyFileVersion("5.5.0.0")]
+[assembly: AssemblyVersion("6.0.0.0")]
+[assembly: AssemblyFileVersion("6.0.0.0")]
 
 namespace CCTRCloudSetup
 {
     internal static class SetupProgram
     {
         private const string AppDisplayName = "知卷 · AI 备考工坊";
-        private const string AppVersion = "5.5.0";
+        private const string AppVersion = "6.0.0";
         private const string AppSubfolderName = "ZhiJuanStudio";
         private const string InstallManifestName = "install_manifest.txt";
         private const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CCTRCloudExport";

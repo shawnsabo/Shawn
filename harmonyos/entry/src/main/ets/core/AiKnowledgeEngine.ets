@@ -1,6 +1,6 @@
 /**
  * 知卷 · AI 备考工坊 — HarmonyOS NEXT AI 考点精编、板书识图、私教讲题、变式题验算与融合讲义导出引擎
- * 与桌面端 / Android 端 v5.5 黄金基线保持 100% 算法一致，严格遵循 ArkTS 静态类型规范。
+ * 与桌面端 / Android 端 v6.0 黄金基线保持 100% 算法一致，严格遵循 ArkTS 静态类型规范。
  */
 import { FormatConverter, ZipFileEntry } from './FormatConverter';
 import { Integrity } from './Integrity';

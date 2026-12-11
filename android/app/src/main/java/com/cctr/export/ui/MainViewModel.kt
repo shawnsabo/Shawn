@@ -127,7 +127,7 @@ data class MainUiState(
     val exportError: String? = null,
     val logs: List<LogEntry> = emptyList(),
     val savedFiles: List<SavedFileUi> = emptyList(),
-    // ── v5.5 AI 备考工坊状态 ──
+    // ── v6.0 AI 备考工坊状态 ──
     val aiTitle: String = "知卷 AI 考点融合讲义",
     val aiQuestions: List<QuestionItem> = emptyList(),
     val aiNotes: List<MobileNoteItem> = emptyList(),
@@ -788,7 +788,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         merged
     }
 
-    // ── v5.5 AI 备考工坊交互动作 & 本地工作区持久化 ─────────────────────────────────
+    // ── v6.0 AI 备考工坊交互动作 & 本地工作区持久化 ─────────────────────────────────
 
     private fun workspaceFile(): File = File(getApplication<Application>().filesDir, "zhijuan_workspace.json")
 

@@ -17,6 +17,6 @@ if not exist "成品" mkdir "成品"
 if not exist dist\CCTRCloudExportDesktop.exe exit /b 1
 copy /Y dist\CCTRCloudExportDesktop.exe "成品\CCTRCloudExportDesktop.exe" >nul
 if errorlevel 1 exit /b 1
-copy /Y dist\CCTRCloudExportDesktop.exe "成品\知卷AI备考工坊_v5.5.0_绿色免安装版.exe" >nul
+copy /Y dist\CCTRCloudExportDesktop.exe "成品\知卷AI备考工坊_v6.0.0_绿色免安装版.exe" >nul
 if errorlevel 1 echo WARN: target portable exe may be locked in use; dist\CCTRCloudExportDesktop.exe is updated.
 echo Build done: dist\CCTRCloudExportDesktop.exe

@@ -20,6 +20,6 @@ $hap = Get-ChildItem -Path (Join-Path $hmRoot "entry\build") -Filter "*.hap" -Re
 if ($hap) {
     $outDir = Join-Path (Split-Path $hmRoot -Parent) "成品"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    Copy-Item -Force $hap.FullName (Join-Path $outDir "知卷AI备考工坊_v5.5.0_HarmonyOS_NEXT.hap")
-    Write-Host "✓ 已生成鸿蒙原生安装包: 成品\知卷AI备考工坊_v5.5.0_HarmonyOS_NEXT.hap"
+    Copy-Item -Force $hap.FullName (Join-Path $outDir "知卷AI备考工坊_v6.0.0_HarmonyOS_NEXT.hap")
+    Write-Host "✓ 已生成鸿蒙原生安装包: 成品\知卷AI备考工坊_v6.0.0_HarmonyOS_NEXT.hap"
 }

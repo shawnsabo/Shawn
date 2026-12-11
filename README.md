@@ -9,12 +9,12 @@
 
 ## 直接运行成品
 
-前往 [最新发布页面 (v5.5.0)](https://github.com/shawnsabo/Shawn/releases/latest) 下载成品；源码仓库不包含 `成品/` 文件夹中的安装包：
+前往 [最新发布页面 (v6.0.0)](https://github.com/shawnsabo/Shawn/releases/latest) 下载成品；源码仓库不包含 `成品/` 文件夹中的安装包：
 
-- `知卷AI备考工坊_v5.5.0_一键安装包.exe`（同 `CCTRCloudExportSetup.exe`）：Windows 图形一键安装包（无需管理员权限，自动释放整合完整运行时的桌面端、自检环境与代理组件，并支持系统「应用和功能」与独立 `Uninstall.exe` 标准卸载）。
-- `知卷AI备考工坊_v5.5.0_绿色免安装版.exe`（同 `CCTRCloudExportDesktop.exe`）：Windows 桌面版免安装绿色单文件程序（内置 VS2022 VC++ 运行时、Python 3.13、`QtWebEngine`、`ddddocr` 离线识码与内置本地多模态 AI 调度器）。
-- `知卷AI备考工坊_v5.5.0_Android与鸿蒙4通用版.apk`（同 `CCTRCloudExportAndroid.apk`）：Android 手机/平板与华为 HarmonyOS 3.x/4.x（含 MatePad 平行视界 EasyGo 与折叠屏多窗）通用安装包，搭载端侧 ONNX 自动识码、四平台同步抓题、AI 考点融合/讲题/刷题自测与多格式导出。
-- `harmonyos/`（`知卷AI备考工坊_v5.5.0_HarmonyOS_NEXT原生工程包.zip`）：纯血鸿蒙 **HarmonyOS NEXT (5.0+ / API 12+)** Stage 模型 + 严格类型 ArkTS 原生工程，适配鸿蒙直板机、折叠屏、MatePad 与 2in1 鸿蒙电脑。
+- `知卷AI备考工坊_v6.0.0_一键安装包.exe`（同 `CCTRCloudExportSetup.exe`）：Windows 图形一键安装包（无需管理员权限，自动释放整合完整运行时的桌面端、自检环境与代理组件，并支持系统「应用和功能」与独立 `Uninstall.exe` 标准卸载）。
+- `知卷AI备考工坊_v6.0.0_绿色免安装版.exe`（同 `CCTRCloudExportDesktop.exe`）：Windows 桌面版免安装绿色单文件程序（内置 VS2022 VC++ 运行时、Python 3.13、`QtWebEngine`、`ddddocr` 离线识码与内置本地多模态 AI 调度器）。
+- `知卷AI备考工坊_v6.0.0_Android与鸿蒙4通用版.apk`（同 `CCTRCloudExportAndroid.apk`）：Android 手机/平板与华为 HarmonyOS 3.x/4.x（含 MatePad 平行视界 EasyGo 与折叠屏多窗）通用安装包，搭载端侧 ONNX 自动识码、四平台同步抓题、AI 考点融合/讲题/刷题自测与多格式导出。
+- `harmonyos/`（`知卷AI备考工坊_v6.0.0_HarmonyOS_NEXT原生工程包.zip`）：纯血鸿蒙 **HarmonyOS NEXT (5.0+ / API 12+)** Stage 模型 + 严格类型 ArkTS 原生工程，适配鸿蒙直板机、折叠屏、MatePad 与 2in1 鸿蒙电脑。
 
 ---
 
