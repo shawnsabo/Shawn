@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_android_v55_brand_adaptive_icons_easygo_and_sync_extractor():
     and_root = ROOT / "android" / "app"
     gradle = (and_root / "build.gradle.kts").read_text(encoding="utf-8")
-    assert 'versionName = "6.0.0"' in gradle
+    assert 'versionName = "6.0.1"' in gradle
 
     strings_xml = (and_root / "src/main/res/values/strings.xml").read_text(encoding="utf-8")
     assert "知卷 · AI 备考工坊" in strings_xml
@@ -19,6 +19,19 @@ def test_android_v55_brand_adaptive_icons_easygo_and_sync_extractor():
     manifest = (and_root / "src/main/AndroidManifest.xml").read_text(encoding="utf-8")
     assert "@mipmap/ic_launcher" in manifest
     assert "EasyGoClient" in manifest
+    assert 'android:hardwareAccelerated="true"' in manifest
+    assert 'android:largeHeap="true"' in manifest
+    assert 'android:name=".CctrApplication"' in manifest
+    assert "FOREGROUND_SERVICE_DATA_SYNC" in manifest
+    assert "ExportForegroundService" in manifest
+    assert (and_root / "src/main/java/com/cctr/export/CctrApplication.kt").is_file()
+    assert (and_root / "src/main/java/com/cctr/export/core/NativePdfRenderer.kt").is_file()
+    assert (and_root / "src/main/java/com/cctr/export/core/ExportForegroundService.kt").is_file()
+    assert (and_root / "src/main/java/com/cctr/export/core/ExportTaskManager.kt").is_file()
+    assert (and_root / "src/main/java/com/cctr/export/core/ExportCheckpointStore.kt").is_file()
+    assert (and_root / "src/main/java/com/cctr/export/core/MobileResourceReclaimer.kt").is_file()
+    fgs_txt = (and_root / "src/main/java/com/cctr/export/core/ExportForegroundService.kt").read_text(encoding="utf-8")
+    assert "START_REDELIVER_INTENT" in fgs_txt and "onTaskRemoved" in fgs_txt
 
     easygo = json.loads((and_root / "src/main/assets/easygo.json").read_text(encoding="utf-8"))
     assert easygo["client"] == "com.cctr.export"

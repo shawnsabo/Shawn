@@ -16,13 +16,17 @@ import com.cctr.export.core.AnswerVariant
 import com.cctr.export.core.CaptchaOcr
 import com.cctr.export.core.CctrApiClient
 import com.cctr.export.core.ChapterItem
+import com.cctr.export.core.ExportCheckpointMeta
+import com.cctr.export.core.ExportCheckpointStore
 import com.cctr.export.core.ExportFormat
+import com.cctr.export.core.ExportTaskManager
 import com.cctr.export.core.ExportedFileEntry
 import com.cctr.export.core.FormatConverter
 import com.cctr.export.core.FusedLayoutMode
 import com.cctr.export.core.MobileAiConfig
 import com.cctr.export.core.MobileKnowledgeTopic
 import com.cctr.export.core.MobileNoteItem
+import com.cctr.export.core.MobileResourceReclaimer
 import com.cctr.export.core.PdfAndZipExporter
 import com.cctr.export.core.PracticeItem
 import com.cctr.export.core.PreprocessSummary
@@ -123,8 +127,10 @@ data class MainUiState(
     val exporting: Boolean = false,
     val exportProgress: Float? = null,
     val exportProgressText: String = "",
+    val exportEngineLabel: String = "",
     val exportResult: ExportedFileEntry? = null,
     val exportError: String? = null,
+    val pendingCheckpoint: ExportCheckpointMeta? = null,
     val logs: List<LogEntry> = emptyList(),
     val savedFiles: List<SavedFileUi> = emptyList(),
     // ── v6.0 AI 备考工坊状态 ──
@@ -167,6 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastProgressPushMs = 0L
     private var aiWorkJob: Job? = null
     private var persistJob: Job? = null
+    private var ocrIdleReleaseJob: Job? = null
 
     private val _state = MutableStateFlow(
         MainUiState(
@@ -177,9 +184,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val state: StateFlow<MainUiState> = _state.asStateFlow()
 
+    private var lastHandledExportSeq = -1L
+
     init {
         refreshSavedFiles()
         restoreWorkspaceFromDisk()
+        refreshPendingCheckpoint()
+        MobileResourceReclaimer.registerIdleReleaser("main_vm") {
+            releaseOcrResources("系统空闲/内存回收")
+            api.evictIdleConnections()
+            exporter.evictIdleConnections()
+            if (_state.value.wizardStep > 1 && _state.value.captchaBitmap != null) {
+                _state.update { it.copy(captchaBitmap = null) }
+            }
+        }
+        observeBackgroundExports()
+    }
+
+    private fun refreshPendingCheckpoint() {
+        if (ExportTaskManager.state.value.active) return
+        val meta = ExportCheckpointStore.loadMeta(getApplication<Application>().filesDir)
+        _state.update { it.copy(pendingCheckpoint = meta) }
+    }
+
+    private fun observeBackgroundExports() {
+        viewModelScope.launch {
+            ExportTaskManager.state.collect { snap ->
+                when (snap.kind) {
+                    "bank" -> {
+                        val isNewCompletion = !snap.active && snap.completionSeq > 0L && snap.completionSeq > lastHandledExportSeq
+                        if (isNewCompletion) {
+                            lastHandledExportSeq = snap.completionSeq
+                            if (snap.result != null) {
+                                refreshSavedFiles()
+                            }
+                        }
+                        val nextCp = if (snap.active) null else ExportCheckpointStore.loadMeta(getApplication<Application>().filesDir)
+                        _state.update { s ->
+                            s.copy(
+                                exporting = snap.active,
+                                exportProgress = snap.progress,
+                                exportProgressText = snap.progressText,
+                                exportEngineLabel = snap.engineLabel,
+                                pendingCheckpoint = nextCp,
+                                exportResult = if (snap.result != null) snap.result else if (snap.active) null else s.exportResult,
+                                exportError = when {
+                                    snap.active -> null
+                                    snap.error != null -> snap.error
+                                    snap.cancelled -> "已取消后台导出"
+                                    else -> s.exportError
+                                }
+                            )
+                        }
+                    }
+                    "ai" -> {
+                        val isNewCompletion = !snap.active && snap.completionSeq > 0L && snap.completionSeq > lastHandledExportSeq
+                        _state.update { s ->
+                            s.copy(
+                                aiBusy = snap.active,
+                                aiStatusMsg = snap.progressText
+                            )
+                        }
+                        if (isNewCompletion) {
+                            lastHandledExportSeq = snap.completionSeq
+                            snap.aiSavedName?.let { savedName ->
+                                refreshSavedFiles()
+                                showAiToast("✓ 导出成功：$savedName（可在「我的文件」直接打开或分享）")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            ExportTaskManager.logs.collect { msg -> appendLog(msg) }
+        }
     }
 
     fun toggleDarkMode() {
@@ -215,10 +294,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun getOrInitOcr(): CaptchaOcr? {
-        ocrInstance?.let { return it }
+        ocrInstance?.let {
+            scheduleOcrAutoRelease()
+            return it
+        }
         if (ocrInitAttempted) return null
         return ocrMutex.withLock {
-            ocrInstance?.let { return@withLock it }
+            ocrInstance?.let {
+                scheduleOcrAutoRelease()
+                return@withLock it
+            }
             if (ocrInitAttempted) return@withLock null
             ocrInitAttempted = true
             val created = withContext(Dispatchers.IO) {
@@ -227,8 +312,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ocrInstance = created
             if (created != null) {
                 _state.update { it.copy(ocrReady = true) }
+                appendLog("✓ 端侧 OCR 引擎就绪（${created.acceleratorName} · 闲置 45s 自动释放）")
+                scheduleOcrAutoRelease()
             }
             created
+        }
+    }
+
+    private fun scheduleOcrAutoRelease() {
+        ocrIdleReleaseJob?.cancel()
+        ocrIdleReleaseJob = viewModelScope.launch {
+            delay(45_000L)
+            releaseOcrResources("闲置超时自动释放")
+        }
+    }
+
+    private fun releaseOcrResources(reason: String) {
+        ocrIdleReleaseJob?.cancel()
+        ocrIdleReleaseJob = null
+        val inst = ocrInstance ?: return
+        ocrInstance = null
+        ocrInitAttempted = false
+        runCatching { inst.close() }
+        _state.update { it.copy(ocrReady = false) }
+        if (reason.isNotBlank()) {
+            appendLog("♻ 已自动释放端侧 OCR 模型内存（$reason）")
         }
     }
 
@@ -287,7 +395,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun updateExportProgressThrottled(text: String, fraction: Float?, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastProgressPushMs < 80L) return
+        if (!force && now - lastProgressPushMs < 200L) return
         lastProgressPushMs = now
         _state.update { s ->
             s.copy(
@@ -479,9 +587,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val unique = list.distinctBy { "${it.lessonName}|${it.practiceName}" }
                     .sortedWith(compareBy({ it.lessonName }, { it.practiceName }))
                 rememberAccount(s.schoolCode, s.username)
+                releaseOcrResources("登录成功立即释放")
                 _state.update {
                     it.copy(
                         loginBusy = false,
+                        captchaBitmap = null,
                         practices = unique,
                         selectedPracticeIds = unique.map { p -> p.id }.toSet(),
                         wizardStep = 2
@@ -670,63 +780,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cancelExport() {
+        ExportTaskManager.cancelCurrentExport(getApplication())
+    }
+
+    fun resumePendingExport() {
+        if (ExportTaskManager.resumeFromCheckpoint(getApplication())) {
+            _state.update { it.copy(pendingCheckpoint = null, exportError = null) }
+        }
+    }
+
+    fun discardPendingExport() {
+        ExportTaskManager.discardCheckpoint(getApplication())
+        _state.update { it.copy(pendingCheckpoint = null, exportError = null) }
+        appendLog("已清理未完成的后台导出断点缓存")
+    }
+
     fun startExport() {
         val s = _state.value
-        if (s.exporting) return
+        if (s.exporting || ExportTaskManager.state.value.active) return
         val selected = s.practices.filter { it.id in s.selectedPracticeIds }
         if (selected.isEmpty()) return
 
         val filterChapters = s.chapters.filter { it.id in s.selectedChapterIds }
         val filterTypes = s.questionTypes.filter { (it.questionTypeId.ifBlank { it.id }) in s.selectedTypeIds }
+        val baseName = if (selected.size == 1) selected.first().practiceName else "多平台题库导出_${selected.size}份"
+        val format = s.exportFormat
+        val variant = s.answerVariant
+        val smartPagination = s.smartPagination
+        val practicedOnly = s.practicedOnly
+        val localSnapshot = selected
+            .filter { it.courseId == "__local_bank__" }
+            .associate { it.id to localBanks[it.id].orEmpty() }
+        val apiRef = api
 
-        lastProgressPushMs = 0L
-        _state.update {
-            it.copy(
-                exporting = true,
-                exportError = null,
-                exportResult = null,
-                exportProgress = 0.02f,
-                exportProgressText = "正在读取与整合 ${selected.size} 项题库…"
+        appendLog("开始后台静默导出 ${selected.size} 个练习（格式：${format.label} · 支持断点续跑）")
+        ExportTaskManager.startBankExportWithCheckpoint(
+            context = getApplication(),
+            baseName = baseName,
+            format = format,
+            variant = variant,
+            smartPagination = smartPagination,
+            initialText = "正在读取与整合 ${selected.size} 项题库…"
+        ) { onFetchProgress ->
+            fetchSelectedPracticeQuestionsWith(
+                apiClient = apiRef,
+                localMap = localSnapshot,
+                selected = selected,
+                filterChapters = filterChapters,
+                filterTypes = filterTypes,
+                practicedOnly = practicedOnly,
+                onProgress = onFetchProgress
             )
-        }
-        appendLog("开始导出 ${selected.size} 个练习（格式：${s.exportFormat.label}）")
-
-        viewModelScope.launch {
-            try {
-                val allQuestions = fetchSelectedPracticeQuestions(selected, filterChapters, filterTypes, s.practicedOnly)
-                val baseName = if (selected.size == 1) selected.first().practiceName else "多平台题库导出_${selected.size}份"
-                val result = when (s.exportFormat) {
-                    ExportFormat.MERGED_PDF -> exporter.exportMergedPdf(allQuestions, s.answerVariant, baseName, s.smartPagination) { msg, frac ->
-                        updateExportProgressThrottled(msg, frac, force = frac != null && frac >= 0.94f)
-                    }
-                    ExportFormat.CATEGORIZED_ZIP -> exporter.exportCategorizedZip(allQuestions, s.answerVariant, baseName, s.smartPagination) { msg, frac ->
-                        updateExportProgressThrottled(msg, frac, force = frac != null && frac >= 0.90f)
-                    }
-                    else -> exporter.exportFormattedFile(allQuestions, s.exportFormat, s.answerVariant, baseName) { msg, frac ->
-                        updateExportProgressThrottled(msg, frac, force = frac != null && frac >= 0.90f)
-                    }
-                }
-                refreshSavedFiles()
-                _state.update {
-                    it.copy(
-                        exporting = false,
-                        exportProgress = 1f,
-                        exportProgressText = "导出完成：${result.name}（共 ${result.questionCount} 题）",
-                        exportResult = result
-                    )
-                }
-                appendLog("✓ 导出成功：${result.name}（${result.sizeBytes / 1024} KB）")
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(
-                        exporting = false,
-                        exportProgress = null,
-                        exportError = e.message ?: "导出失败",
-                        exportProgressText = "导出失败：${e.message}"
-                    )
-                }
-                appendLog("✗ 导出失败：${e.message}")
-            }
         }
     }
 
@@ -747,11 +852,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun fetchSelectedPracticeQuestions(
+    private suspend fun fetchSelectedPracticeQuestionsWith(
+        apiClient: CctrApiClient,
+        localMap: Map<Int, List<QuestionItem>>,
         selected: List<PracticeItem>,
         filterChapters: List<ChapterItem> = emptyList(),
         filterTypes: List<QuestionTypeItem> = emptyList(),
-        practicedOnly: Boolean = false
+        practicedOnly: Boolean = false,
+        onProgress: (String, Float) -> Unit
     ): List<QuestionItem> = withContext(Dispatchers.IO) {
         val sem = Semaphore(4)
         val done = AtomicInteger(0)
@@ -763,18 +871,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 async(Dispatchers.IO) {
                     sem.withPermit {
                         val qs = if (p.courseId == "__local_bank__") {
-                            var raw = localBanks[p.id].orEmpty()
+                            var raw = localMap[p.id].orEmpty()
                             if (chNames.isNotEmpty()) raw = raw.filter { it.chapterName in chNames }
                             if (qtNames.isNotEmpty()) raw = raw.filter { it.questionType in qtNames }
                             raw
                         } else {
-                            api.queryQuestions(p, filterChapters, filterTypes, practicedOnly)
+                            apiClient.queryQuestions(p, filterChapters, filterTypes, practicedOnly)
                         }
                         val finishedCount = done.incrementAndGet()
-                        updateExportProgressThrottled(
+                        onProgress(
                             "已整合 $finishedCount/$totalPractices 项题库…",
-                            0.02f + 0.25f * finishedCount / totalPractices,
-                            force = finishedCount == totalPractices
+                            0.02f + 0.25f * finishedCount / totalPractices
                         )
                         (p.practiseId.ifBlank { p.id.toString() }) to qs
                     }
@@ -787,6 +894,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         merged
     }
+
+    private suspend fun fetchSelectedPracticeQuestions(
+        selected: List<PracticeItem>,
+        filterChapters: List<ChapterItem> = emptyList(),
+        filterTypes: List<QuestionTypeItem> = emptyList(),
+        practicedOnly: Boolean = false
+    ): List<QuestionItem> = fetchSelectedPracticeQuestionsWith(
+        apiClient = api,
+        localMap = localBanks,
+        selected = selected,
+        filterChapters = filterChapters,
+        filterTypes = filterTypes,
+        practicedOnly = practicedOnly,
+        onProgress = { msg, frac ->
+            updateExportProgressThrottled(msg, frac, force = frac >= 0.26f)
+        }
+    )
 
     // ── v6.0 AI 备考工坊交互动作 & 本地工作区持久化 ─────────────────────────────────
 
@@ -1527,69 +1651,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── AI 融合讲义多格式导出 (PDF / Word / 交互 HTML / Markdown / JSON) ──
     fun exportAiBundle(kind: String) {
         val s = _state.value
-        if (s.aiTopics.isEmpty() || s.aiBusy) {
-            showAiToast("请先生成考点目录后再导出")
+        if (s.aiTopics.isEmpty() || s.aiBusy || ExportTaskManager.state.value.active) {
+            if (ExportTaskManager.state.value.active) {
+                showAiToast("后台已有制版任务运行中，请稍候")
+            } else {
+                showAiToast("请先生成考点目录后再导出")
+            }
             return
         }
-        aiWorkJob?.cancel()
-        _state.update { it.copy(aiBusy = true, aiStatusMsg = "正在制版导出 AI 复习成品…") }
-        aiWorkJob = viewModelScope.launch {
-            try {
-                val savedName = when (kind) {
-                    "pdf" -> {
-                        val html = withContext(Dispatchers.Default) {
-                            AiKnowledgeEngine.buildFusedTopicHtml(
-                                s.aiTitle, s.aiTopics, s.aiQuestions, s.aiNotes, s.answerVariant, s.aiFusedLayout
-                            )
-                        }
-                        val entry = exporter.exportCustomHtmlToPdf(html, s.aiTitle, s.aiQuestions.size) { msg, _ ->
-                            _state.update { st -> st.copy(aiStatusMsg = msg) }
-                        }
-                        entry.name
+        val aiTitle = s.aiTitle
+        val aiTopics = s.aiTopics
+        val aiQuestions = s.aiQuestions
+        val aiNotes = s.aiNotes
+        val variant = s.answerVariant
+        val layout = s.aiFusedLayout
+        val exporterRef = exporter
+
+        ExportTaskManager.startAiBundleExport(
+            context = getApplication(),
+            title = aiTitle,
+            initialText = "正在制版导出 AI 复习成品…"
+        ) { pushProgress ->
+            when (kind) {
+                "pdf" -> {
+                    val html = withContext(Dispatchers.Default) {
+                        AiKnowledgeEngine.buildFusedTopicHtml(
+                            aiTitle, aiTopics, aiQuestions, aiNotes, variant, layout
+                        )
                     }
-                    "docx" -> withContext(Dispatchers.Default) {
-                        val bytes = AiKnowledgeEngine.exportFusedDocx(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
-                        exporter.saveRawExportBytes(
-                            bytes, s.aiTitle, "融合讲义", "docx",
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            s.aiQuestions.size
-                        ).name
+                    val entry = exporterRef.exportCustomHtmlToPdf(html, aiTitle, aiQuestions.size) { msg, frac ->
+                        pushProgress(msg, frac)
                     }
-                    "html" -> withContext(Dispatchers.Default) {
-                        val bytes = AiKnowledgeEngine.exportInteractiveQuizHtml(s.aiTitle, s.aiTopics, s.aiQuestions)
-                        exporter.saveRawExportBytes(bytes, s.aiTitle, "交互刷题讲义", "html", "text/html", s.aiQuestions.size).name
-                    }
-                    "md" -> withContext(Dispatchers.Default) {
-                        val bytes = AiKnowledgeEngine.exportFusedMarkdown(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
-                        exporter.saveRawExportBytes(bytes, s.aiTitle, "融合讲义", "md", "text/markdown", s.aiQuestions.size).name
-                    }
-                    "xlsx" -> withContext(Dispatchers.Default) {
-                        val bytes = AiKnowledgeEngine.exportFusedXlsx(s.aiTitle, s.aiTopics, s.aiQuestions, s.answerVariant)
-                        exporter.saveRawExportBytes(
-                            bytes, s.aiTitle, "考点双表融合", "xlsx",
-                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            s.aiQuestions.size
-                        ).name
-                    }
-                    "tsv" -> withContext(Dispatchers.Default) {
-                        val bytes = AiKnowledgeEngine.exportFusedAnkiTsv(s.aiTitle, s.aiTopics, s.aiQuestions)
-                        exporter.saveRawExportBytes(bytes, s.aiTitle, "Anki记忆卡", "tsv", "text/tab-separated-values", s.aiQuestions.size).name
-                    }
-                    else -> withContext(Dispatchers.Default) {
-                        val bytes = AiKnowledgeEngine.exportKnowledgeGraphJson(s.aiTitle, s.aiTopics, s.aiQuestions, s.aiNotes)
-                        exporter.saveRawExportBytes(bytes, s.aiTitle, "知识图谱", "json", "application/json", s.aiQuestions.size).name
-                    }
+                    entry.name
                 }
-                refreshSavedFiles()
-                _state.update {
-                    it.copy(
-                        aiBusy = false,
-                        aiStatusMsg = "✓ 已导出至 Download/CCTRExport：$savedName"
-                    )
+                "docx" -> withContext(Dispatchers.Default) {
+                    val bytes = AiKnowledgeEngine.exportFusedDocx(aiTitle, aiTopics, aiQuestions, variant)
+                    exporterRef.saveRawExportBytes(
+                        bytes, aiTitle, "融合讲义", "docx",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        aiQuestions.size
+                    ).name
                 }
-                showAiToast("✓ 导出成功：$savedName（可在「我的文件」直接打开或分享）")
-            } catch (e: Exception) {
-                _state.update { it.copy(aiBusy = false, aiStatusMsg = "✗ 导出失败：${e.message}") }
+                "html" -> withContext(Dispatchers.Default) {
+                    val bytes = AiKnowledgeEngine.exportInteractiveQuizHtml(aiTitle, aiTopics, aiQuestions)
+                    exporterRef.saveRawExportBytes(bytes, aiTitle, "交互刷题讲义", "html", "text/html", aiQuestions.size).name
+                }
+                "md" -> withContext(Dispatchers.Default) {
+                    val bytes = AiKnowledgeEngine.exportFusedMarkdown(aiTitle, aiTopics, aiQuestions, variant)
+                    exporterRef.saveRawExportBytes(bytes, aiTitle, "融合讲义", "md", "text/markdown", aiQuestions.size).name
+                }
+                "xlsx" -> withContext(Dispatchers.Default) {
+                    val bytes = AiKnowledgeEngine.exportFusedXlsx(aiTitle, aiTopics, aiQuestions, variant)
+                    exporterRef.saveRawExportBytes(
+                        bytes, aiTitle, "考点双表融合", "xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        aiQuestions.size
+                    ).name
+                }
+                "tsv" -> withContext(Dispatchers.Default) {
+                    val bytes = AiKnowledgeEngine.exportFusedAnkiTsv(aiTitle, aiTopics, aiQuestions)
+                    exporterRef.saveRawExportBytes(bytes, aiTitle, "Anki记忆卡", "tsv", "text/tab-separated-values", aiQuestions.size).name
+                }
+                else -> withContext(Dispatchers.Default) {
+                    val bytes = AiKnowledgeEngine.exportKnowledgeGraphJson(aiTitle, aiTopics, aiQuestions, aiNotes)
+                    exporterRef.saveRawExportBytes(bytes, aiTitle, "知识图谱", "json", "application/json", aiQuestions.size).name
+                }
             }
         }
     }
@@ -1612,7 +1738,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        ocrInstance?.close()
+        MobileResourceReclaimer.unregisterIdleReleaser("main_vm")
+        releaseOcrResources("")
+        api.evictIdleConnections()
+        exporter.evictIdleConnections()
         super.onCleared()
     }
 }
