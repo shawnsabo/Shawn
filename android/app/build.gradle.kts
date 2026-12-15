@@ -11,8 +11,8 @@ android {
         applicationId = "com.cctr.export"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
-        versionName = "6.0.0"
+        versionCode = 14
+        versionName = "6.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

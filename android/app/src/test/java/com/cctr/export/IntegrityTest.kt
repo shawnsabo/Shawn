@@ -1,13 +1,20 @@
 package com.cctr.export
 
 import com.cctr.export.core.AnswerVariant
+import com.cctr.export.core.ExportCheckpointMeta
+import com.cctr.export.core.ExportCheckpointStore
 import com.cctr.export.core.Integrity
+import com.cctr.export.core.MobileResourceReclaimer
+import com.cctr.export.core.NativePdfLayoutParser
 import com.cctr.export.core.QuestionItem
 import com.cctr.export.core.QuestionOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class IntegrityTest {
     @Test
@@ -237,5 +244,151 @@ class IntegrityTest {
         }
         assertTrue(threwSvgScript)
         assertTrue(Integrity.sanitizeRichHtml("<img src=\"//cdn.tsinghua.edu.cn/pic/1.png\" />").contains("https://cdn.tsinghua.edu.cn/pic/1.png"))
+    }
+
+    @Test
+    fun requiresWebViewForPdfRoutesSimpleToNativeAndComplexToWebView() {
+        val simple = QuestionItem(
+            id = "s:1",
+            questionType = "单选题",
+            subjectHtml = "<p>已知 <strong>x<sup>2</sup></strong> &ge; 0，见图 <img src=\"https://cdn.cctrcloud.net/a.png\"/></p>",
+            answer = "<p>正确</p>",
+            hasOptions = true,
+            options = listOf(QuestionOption(true, "选项A"), QuestionOption(false, "选项B")),
+            isChoice = true
+        )
+        assertFalse(
+            Integrity.requiresWebViewForPdf(
+                listOf(simple),
+                mapOf("https://cdn.cctrcloud.net/a.png" to "image/png")
+            )
+        )
+        assertTrue(
+            Integrity.requiresWebViewForPdf(
+                listOf(simple),
+                mapOf("https://cdn.cctrcloud.net/a.png" to "image/svg+xml")
+            )
+        )
+
+        val withMath = simple.copy(subjectHtml = "<p>计算 <math><mfrac><mi>x</mi><mi>y</mi></mfrac></math></p>")
+        assertTrue(Integrity.requiresWebViewForPdf(listOf(withMath)))
+
+        val withTable = simple.copy(subjectHtml = "<table><tbody><tr><td>A</td></tr></tbody></table>")
+        assertTrue(Integrity.requiresWebViewForPdf(listOf(withTable)))
+
+        val withSvg = simple.copy(subjectHtml = "<svg viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg>")
+        assertTrue(Integrity.requiresWebViewForPdf(listOf(withSvg)))
+    }
+
+    @Test
+    fun nativePdfLayoutParserHandlesEntitiesStylesAndImages() {
+        val html = "<p>已知 <strong>a&le;b</strong> 且 x<sup>2</sup>+y<sub>1</sub> &rarr; &alpha;</p>" +
+            "<p><img src=\"https://cdn.cctrcloud.net/eq.png?x=1&amp;y=2\" width=\"120\"/></p>" +
+            "<p><span class=\"inline-ctrl\">[填空]</span></p>"
+        val blocks = NativePdfLayoutParser.parseRichBlocks(html, isRichHtml = true)
+        assertEquals(3, blocks.size)
+
+        val p1 = blocks[0] as NativePdfLayoutParser.RichBlock.TextParagraph
+        assertTrue(p1.runs.any { it.bold && it.text.contains("a≤b") })
+        assertTrue(p1.runs.any { it.sup && it.text == "2" })
+        assertTrue(p1.runs.any { it.sub && it.text == "1" })
+        assertTrue(p1.runs.any { it.text.contains("→ α") })
+
+        val img = blocks[1] as NativePdfLayoutParser.RichBlock.ImageBlock
+        assertEquals("https://cdn.cctrcloud.net/eq.png?x=1&y=2", img.src)
+        assertEquals(120, img.widthHintPx)
+
+        val p3 = blocks[2] as NativePdfLayoutParser.RichBlock.TextParagraph
+        assertTrue(p3.runs.any { it.isCtrlBadge && it.text == "[填空]" })
+    }
+
+    @Test
+    fun exportCheckpointStorePersistsMetaQuestionsImagesAndCleansUp() {
+        val tempRoot = Files.createTempDirectory("cctr_cp_test").toFile()
+        try {
+            val q1 = QuestionItem(
+                id = "cp:1",
+                questionType = "多选题",
+                subjectHtml = "<p>断点测试题目</p>",
+                answer = "AB",
+                hasOptions = true,
+                options = listOf(QuestionOption(true, "A项"), QuestionOption(true, "B项")),
+                subjectName = "计算机网络",
+                chapterName = "传输层",
+                analysisHtml = "<p>TCP与UDP</p>",
+                isChoice = true
+            )
+            val meta = ExportCheckpointMeta(
+                jobId = "job_123",
+                baseName = "计网题库",
+                formatKey = "MERGED_PDF",
+                variantKey = "WITH_ANSWERS_RED",
+                smartPagination = true,
+                totalQuestions = 1,
+                completedQuestions = 1,
+                stage = "rendering",
+                updatedAtMs = 123456L
+            )
+            ExportCheckpointStore.saveQuestions(tempRoot, listOf(q1))
+            ExportCheckpointStore.saveMeta(tempRoot, meta)
+
+            val loadedMeta = ExportCheckpointStore.loadMeta(tempRoot)
+            assertEquals("job_123", loadedMeta?.jobId)
+            assertEquals("计网题库", loadedMeta?.baseName)
+            assertEquals(1, loadedMeta?.completedQuestions)
+
+            val loadedQs = ExportCheckpointStore.loadQuestions(tempRoot)
+            assertEquals(1, loadedQs?.size)
+            assertEquals("计算机网络", loadedQs?.first()?.subjectName)
+            assertEquals("<p>TCP与UDP</p>", loadedQs?.first()?.analysisHtml)
+            assertTrue(loadedQs?.first()?.options?.get(1)?.isTrue == true)
+
+            val imgCache = ExportCheckpointStore.imgCacheDir(ExportCheckpointStore.activeJobDir(tempRoot)).apply { mkdirs() }
+            val tmpImg = File(imgCache, "abc.bin.tmp").apply { writeBytes(ByteArray(32) { 1 }) }
+            assertTrue(ExportCheckpointStore.promoteTempFile(tmpImg, File(imgCache, "abc.bin")))
+            ExportCheckpointStore.saveCachedImageMime(imgCache, "abc", "image/png")
+            val cached = ExportCheckpointStore.loadCachedImage(imgCache, "abc")
+            assertEquals("image/png", cached?.second)
+            assertFalse(tmpImg.exists())
+
+            val chunk = File(ExportCheckpointStore.chunksDir(ExportCheckpointStore.activeJobDir(tempRoot)), "c_0.pdf")
+            chunk.parentFile?.mkdirs()
+            chunk.writeBytes(ByteArray(300) { 2 })
+            assertTrue(ExportCheckpointStore.hasValidChunk(chunk))
+
+            ExportCheckpointStore.clearActiveCheckpoint(tempRoot)
+            assertNull(ExportCheckpointStore.loadMeta(tempRoot))
+            assertNull(ExportCheckpointStore.loadQuestions(tempRoot))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mobileResourceReclaimerCleansOrphanedCachesAndRunsHooks() {
+        val fakeCache = Files.createTempDirectory("cctr_cache_test").toFile()
+        try {
+            val orphan1 = File(fakeCache, "pdf_chunks_111").apply { mkdirs(); File(this, "a.pdf").writeText("x") }
+            val orphan2 = File(fakeCache, "zip_chunks_222").apply { mkdirs(); File(this, "b.pdf").writeText("y") }
+            val normal = File(fakeCache, "webviewCache").apply { mkdirs(); File(this, "keep").writeText("k") }
+
+            // 导出进行中不得清理
+            assertEquals(0, MobileResourceReclaimer.cleanupOrphanedTempCaches(fakeCache, isExportActive = true))
+            assertTrue(orphan1.exists())
+
+            // 空闲时清理孤儿目录并保留正常缓存
+            assertEquals(2, MobileResourceReclaimer.cleanupOrphanedTempCaches(fakeCache, isExportActive = false))
+            assertFalse(orphan1.exists())
+            assertFalse(orphan2.exists())
+            assertTrue(normal.exists())
+
+            var released = false
+            MobileResourceReclaimer.registerIdleReleaser("unit_test_hook") { released = true }
+            MobileResourceReclaimer.triggerRegisteredReleasers()
+            assertTrue(released)
+            MobileResourceReclaimer.unregisterIdleReleaser("unit_test_hook")
+        } finally {
+            fakeCache.deleteRecursively()
+        }
     }
 }

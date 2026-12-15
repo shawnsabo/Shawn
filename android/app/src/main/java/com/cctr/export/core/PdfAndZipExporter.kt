@@ -2,6 +2,7 @@ package com.cctr.export.core
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.os.Build
@@ -9,7 +10,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import android.util.Base64
+import android.util.DisplayMetrics
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -23,13 +24,15 @@ import com.tom_roush.pdfbox.multipdf.PDFMergerUtility
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -42,9 +45,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -70,7 +76,8 @@ class PdfAndZipExporter(private val context: Context) {
         private const val CONTENT_W_PT = PDF_PAGE_W - MARGIN_PT * 2f
         private const val CONTENT_H_PT = PDF_PAGE_H - MARGIN_PT * 2f
         private const val MAX_CSS_SLICE_PX = 950
-        private const val PAGES_PER_FRAME_BATCH = 2
+        private const val PAGES_PER_FRAME_BATCH = 1
+        private const val FRAME_YIELD_DELAY_MS = 12L
         private const val RENDER_TIMEOUT_MS = 60_000L
 
         private const val COMPUTE_BREAKS_JS = """
@@ -170,27 +177,33 @@ class PdfAndZipExporter(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val nativeBgDispatcher = Dispatchers.Default.limitedParallelism(2)
+
     private val imageHttp = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
+            maxRequests = 16
+            maxRequestsPerHost = 6
         })
-        .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(4, 90, TimeUnit.SECONDS))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
-    private data class ChunkRenderMeta(
-        val slice: List<QuestionItem>,
-        val startIndex: Int,
-        val includeHeader: Boolean,
-        val initialGroup: Triple<String, String, String>?
+    fun evictIdleConnections() {
+        runCatching { imageHttp.connectionPool.evictAll() }
+    }
+
+    data class CachedImage(
+        val file: File,
+        val mime: String
     )
 
     private inner class WebViewRenderSession(
         private val webView: WebView,
-        private val density: Float
+        private val density: Float,
+        private val cachedImages: Map<String, CachedImage>
     ) : AutoCloseable {
         private var currentToken = 0
         private var evalStartedForToken = -1
@@ -211,8 +224,18 @@ class PdfAndZipExporter(private val context: Context) {
                     val uri = request?.url ?: return null
                     val scheme = uri.scheme?.lowercase().orEmpty()
                     if (scheme == "data" || scheme == "about") return null
-                    if ((scheme == "https" || scheme == "http") && Integrity.isAllowedImageUrl(uri.toString())) {
-                        return null
+                    if (scheme == "https" || scheme == "http") {
+                        val rawUrl = uri.toString()
+                        val norm = Integrity.normalizeAllowedImageUrl(rawUrl)
+                        if (norm != null) {
+                            val cached = cachedImages[norm]
+                            if (cached != null && cached.file.isFile) {
+                                return runCatching {
+                                    WebResourceResponse(cached.mime, null, FileInputStream(cached.file))
+                                }.getOrNull()
+                            }
+                            return null
+                        }
                     }
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
@@ -323,8 +346,8 @@ class PdfAndZipExporter(private val context: Context) {
                         doc.finishPage(page)
                     }
                     if (endIdx < cssBreaks.size - 1) {
-                        // 分帧让出主线程给 Choreographer，避免长文档绘图阻塞 UI 动画
-                        mainHandler.post { drawBatch(endIdx) }
+                        // 每绘制 1 页即让出主线程 12ms，避免阻塞 Compose 与输入响应
+                        mainHandler.postDelayed({ drawBatch(endIdx) }, FRAME_YIELD_DELAY_MS)
                     } else {
                         cancelTimeout()
                         activeCont = null
@@ -370,7 +393,7 @@ class PdfAndZipExporter(private val context: Context) {
 
                 // 关键：加载下一分段前必须将 WebView 高度重置回初始 viewport，防止上一块 scrollHeight 污染
                 val initPhysW = (CSS_VIEW_WIDTH_PX * density).roundToInt()
-                val initPhysH = (1000f * density).roundToInt()
+                val initPhysH = (900f * density).roundToInt()
                 webView.measure(
                     View.MeasureSpec.makeMeasureSpec(initPhysW, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(initPhysH, View.MeasureSpec.EXACTLY)
@@ -392,6 +415,8 @@ class PdfAndZipExporter(private val context: Context) {
                     webView.removeJavascriptInterface("__cctrBridge")
                     webView.loadUrl("about:blank")
                     webView.clearHistory()
+                    webView.clearCache(true)
+                    webView.clearFormData()
                     webView.removeAllViews()
                     webView.destroy()
                 }
@@ -399,11 +424,24 @@ class PdfAndZipExporter(private val context: Context) {
         }
     }
 
-    private suspend fun createWebViewSession(): WebViewRenderSession =
+    private suspend fun createWebViewSession(cachedImages: Map<String, CachedImage>): WebViewRenderSession =
         suspendCancellableCoroutine { cont ->
             mainHandler.post {
                 try {
-                    val wv = WebView(context.applicationContext)
+                    val appCtx = context.applicationContext
+                    // 离屏光栅化降采样至 1.5x (240 dpi)，相比真机 3.5x-4x 减少 5-7 倍像素面积
+                    val lowDpiCtx = runCatching {
+                        val cfg = Configuration(appCtx.resources.configuration).apply {
+                            densityDpi = DisplayMetrics.DENSITY_HIGH
+                        }
+                        appCtx.createConfigurationContext(cfg)
+                    }.getOrElse { appCtx }
+
+                    val wv = WebView(lowDpiCtx)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        // 退到后台时不降级渲染进程优先级，保障静默导出不挂起
+                        runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
+                    }
                     wv.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = false
@@ -411,14 +449,14 @@ class PdfAndZipExporter(private val context: Context) {
                         loadsImagesAutomatically = true
                         blockNetworkImage = false
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        cacheMode = WebSettings.LOAD_DEFAULT
+                        cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
                     }
-                    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+                    val density = lowDpiCtx.resources.displayMetrics.density.coerceIn(1f, 2.0f)
                     val initPhysW = (CSS_VIEW_WIDTH_PX * density).roundToInt()
-                    val initPhysH = (1000f * density).roundToInt()
+                    val initPhysH = (900f * density).roundToInt()
                     wv.setBackgroundColor(android.graphics.Color.WHITE)
                     wv.layout(0, 0, initPhysW, initPhysH)
-                    val session = WebViewRenderSession(wv, density)
+                    val session = WebViewRenderSession(wv, density, cachedImages)
                     if (cont.isActive) {
                         cont.resume(session)
                     } else {
@@ -440,9 +478,11 @@ class PdfAndZipExporter(private val context: Context) {
         return null
     }
 
-    private suspend fun downloadImageAsDataUri(url: String): String? {
+    private suspend fun downloadImageToFile(url: String, targetFile: File): String? {
         val backoffsMs = longArrayOf(150L, 350L)
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
         for (attempt in 0..2) {
+            currentCoroutineContext().ensureActive()
             try {
                 val req = Request.Builder()
                     .url(url)
@@ -453,10 +493,12 @@ class PdfAndZipExporter(private val context: Context) {
                     if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
                     val bytes = resp.body?.bytes() ?: ByteArray(0)
                     val mime = sniffAnyImageMime(bytes) ?: return null
-                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                    return "data:$mime;base64,$b64"
+                    FileOutputStream(tmpFile).use { fos -> fos.write(bytes) }
+                    ExportCheckpointStore.promoteTempFile(tmpFile, targetFile)
+                    return mime
                 }
             } catch (_: Exception) {
+                runCatching { tmpFile.delete() }
                 if (attempt < backoffsMs.size) {
                     delay(backoffsMs[attempt])
                 }
@@ -465,130 +507,223 @@ class PdfAndZipExporter(private val context: Context) {
         return null
     }
 
-    private suspend fun prefetchAndInlineImages(
+    /**
+     * 磁盘级并发图片预取：零 Base64 字符串、零 JVM 堆膨胀；支持断点缓存命中秒跳过。
+     */
+    private suspend fun prefetchImagesToDiskCache(
         questions: List<QuestionItem>,
-        onProgress: (String, Float?) -> Unit
-    ): List<QuestionItem> = coroutineScope {
+        cacheDir: File,
+        onProgress: (String, Float?, String?) -> Unit
+    ): Map<String, CachedImage> = coroutineScope {
         val urls = Integrity.extractAllowedRemoteImageUrls(questions)
-        if (urls.isEmpty()) return@coroutineScope questions
+        if (urls.isEmpty()) return@coroutineScope emptyMap()
 
+        cacheDir.mkdirs()
         val total = urls.size
-        onProgress("正在并发预取 $total 张公式/插图…", 0.28f)
+        onProgress("正在轻量预取 $total 张公式与插图…", 0.28f, null)
         val completed = AtomicInteger(0)
-        val urlMap = ConcurrentHashMap<String, String>(total)
-        val sem = Semaphore(10)
+        val cachedMap = ConcurrentHashMap<String, CachedImage>(total)
+        val sem = Semaphore(4)
 
         urls.map { url ->
             async(Dispatchers.IO) {
                 sem.withPermit {
-                    downloadImageAsDataUri(url)?.let { urlMap[url] = it }
+                    currentCoroutineContext().ensureActive()
+                    val keyHex = Integrity.sha256Hex(url.toByteArray(StandardCharsets.UTF_8))
+                    val existing = ExportCheckpointStore.loadCachedImage(cacheDir, keyHex)
+                    if (existing != null) {
+                        cachedMap[url] = CachedImage(existing.first, existing.second)
+                    } else {
+                        val file = File(cacheDir, "$keyHex.bin")
+                        val mime = downloadImageToFile(url, file)
+                        if (mime != null) {
+                            ExportCheckpointStore.saveCachedImageMime(cacheDir, keyHex, mime)
+                            cachedMap[url] = CachedImage(file, mime)
+                        } else {
+                            runCatching { file.delete() }
+                        }
+                    }
                     val done = completed.incrementAndGet()
-                    onProgress("正在并发预取公式与插图 ($done/$total)…", 0.28f + 0.17f * done / total)
+                    if (done == total || done % 3 == 0) {
+                        onProgress("正在预取公式与插图 ($done/$total)…", 0.28f + 0.17f * done / total, null)
+                    }
                 }
             }
         }.awaitAll()
 
-        if (urlMap.isEmpty()) return@coroutineScope questions
-        onProgress("正在并行内联 ${urlMap.size}/$total 张图片资源…", 0.45f)
-
-        val workers = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-        if (questions.size < 32) {
-            return@coroutineScope Integrity.applyInlinedImages(questions, urlMap)
-        }
-        val chunkSize = (questions.size + workers - 1) / workers
-        questions.chunked(chunkSize).map { slice ->
-            async(Dispatchers.Default) {
-                Integrity.applyInlinedImages(slice, urlMap)
-            }
-        }.awaitAll().flatten()
+        cachedMap
     }
 
-    private suspend fun buildChunkHtmlsInParallel(
+    /**
+     * 双引擎流式分页制版管线（支持切片级磁盘断点续跑）：
+     * - 常规题块：纯后台线程 NativePdfRenderer 矢量输出（极速、零主线程、锁屏满速）
+     * - 复杂题块（<math>/<svg>/<table>/.svg）或解码异常块：自动懒启用瘦身 WebView 精准排版
+     */
+    private suspend fun renderQuestionsToChunkFiles(
         questions: List<QuestionItem>,
         variant: AnswerVariant,
         title: String,
-        smartPagination: Boolean
-    ): List<String> = coroutineScope {
-        val chunks = Integrity.buildAdaptiveQuestionChunks(questions)
-        if (chunks.size <= 1) {
-            return@coroutineScope listOf(
-                Integrity.buildExportDocumentHtml(
-                    questions = questions,
-                    variant = variant,
-                    title = title,
-                    smartPagination = smartPagination
-                )
-            )
-        }
-        val metas = ArrayList<ChunkRenderMeta>(chunks.size)
-        var startIdx = 1
-        var prevGroup: Triple<String, String, String>? = null
-        for ((idx, slice) in chunks.withIndex()) {
-            metas.add(
-                ChunkRenderMeta(
-                    slice = slice,
-                    startIndex = startIdx,
-                    includeHeader = (idx == 0),
-                    initialGroup = prevGroup
-                )
-            )
-            startIdx += slice.size
-            val lastQ = slice.last()
-            prevGroup = Triple(lastQ.subjectName, lastQ.chapterName, lastQ.questionType)
-        }
-        metas.map { meta ->
-            async(Dispatchers.Default) {
-                Integrity.buildExportDocumentHtml(
-                    questions = meta.slice,
-                    variant = variant,
-                    title = title,
-                    startIndex = meta.startIndex,
-                    includeHeader = meta.includeHeader,
-                    initialGroup = meta.initialGroup,
-                    smartPagination = smartPagination
-                )
-            }
-        }.awaitAll()
-    }
-
-    private suspend fun renderHtmlListPipelined(
-        session: WebViewRenderSession,
-        htmlList: List<String>,
+        smartPagination: Boolean,
+        cachedImages: Map<String, CachedImage>,
         tempDir: File,
         prefix: String,
-        onChunkDone: (completedIndex: Int, total: Int) -> Unit
-    ): List<File> = coroutineScope {
-        val writeSem = Semaphore(2)
-        val writeJobs = ArrayList<Deferred<File>>(htmlList.size)
-        for ((idx, html) in htmlList.withIndex()) {
-            val doc = session.renderHtmlToPdfDocument(html)
-            val outFile = File(tempDir, "${prefix}_$idx.pdf")
-            val job = async(Dispatchers.IO) {
-                writeSem.withPermit {
+        onChunkDone: (completedQuestions: Int, totalQuestions: Int, engineLabel: String) -> Unit
+    ): List<File> {
+        val fileMap = cachedImages.mapValues { it.value.file }
+        val mimeMap = cachedImages.mapValues { it.value.mime }
+        val nativeRenderer = NativePdfRenderer(fileMap)
+
+        val chunks = Integrity.buildAdaptiveQuestionChunks(
+            questions = questions,
+            maxQuestions = 40,
+            maxHtmlChars = 36_000,
+            maxImages = 36
+        )
+
+        var lazyWebView: WebViewRenderSession? = null
+        val outFiles = ArrayList<File>(chunks.size * 2)
+        var startIdx = 1
+        var prevGroup: Triple<String, String, String>? = null
+        var doneQuestions = 0
+        var usedNative = false
+        var usedWebView = false
+
+        suspend fun getOrCreateWebView(): WebViewRenderSession {
+            lazyWebView?.let { return it }
+            return createWebViewSession(cachedImages).also { lazyWebView = it }
+        }
+
+        try {
+            for ((idx, rawSlice) in chunks.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val nativeOut = File(tempDir, "${prefix}_n_${idx}.pdf")
+                val needsWebView = Integrity.requiresWebViewForPdf(rawSlice, mimeMap)
+
+                // 断点续跑命中原生切片：0ms 跳过渲染
+                if (!needsWebView && ExportCheckpointStore.hasValidChunk(nativeOut)) {
+                    usedNative = true
+                    outFiles.add(nativeOut)
+                    val lastQ = rawSlice.last()
+                    prevGroup = Triple(lastQ.subjectName, lastQ.chapterName, lastQ.questionType)
+                    startIdx += rawSlice.size
+                    doneQuestions += rawSlice.size
+                    onChunkDone(doneQuestions, questions.size, if (usedWebView) "混合双引擎" else "原生后台矢量引擎")
+                    continue
+                }
+
+                if (!needsWebView) {
+                    val nativeTmp = File(tempDir, "${prefix}_n_${idx}.pdf.tmp")
                     try {
-                        FileOutputStream(outFile).use { fos -> doc.writeTo(fos) }
-                    } finally {
-                        doc.close()
+                        val engineTag = if (usedWebView) "混合双引擎" else "原生后台矢量引擎"
+                        val nextGroup = withContext(nativeBgDispatcher) {
+                            nativeRenderer.renderChunkToFile(
+                                questions = rawSlice,
+                                variant = variant,
+                                title = title,
+                                startIndex = startIdx,
+                                includeHeader = (idx == 0),
+                                initialGroup = prevGroup,
+                                smartPagination = smartPagination,
+                                outFile = nativeTmp
+                            )
+                        }
+                        ExportCheckpointStore.promoteTempFile(nativeTmp, nativeOut)
+                        usedNative = true
+                        outFiles.add(nativeOut)
+                        prevGroup = nextGroup
+                        startIdx += rawSlice.size
+                        doneQuestions += rawSlice.size
+                        onChunkDone(doneQuestions, questions.size, engineTag)
+                        continue
+                    } catch (_: NativeFallbackNeededException) {
+                        runCatching { nativeTmp.delete() }
+                        runCatching { nativeOut.delete() }
                     }
-                    outFile
+                }
+
+                // 复杂 HTML / 公式 / 表格 或 原生降级切片：按更小粒度逐片生成并立即写盘释放
+                usedWebView = true
+                val subSlices = if (rawSlice.size > 20) {
+                    Integrity.buildAdaptiveQuestionChunks(rawSlice, maxQuestions = 20, maxHtmlChars = 22_000, maxImages = 24)
+                } else {
+                    listOf(rawSlice)
+                }
+                val engineTag = if (usedNative) "混合双引擎 (自动降级)" else "低负载兼容引擎"
+
+                for ((subIdx, sub) in subSlices.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    val subOut = File(tempDir, "${prefix}_w_${idx}_${subIdx}.pdf")
+                    if (ExportCheckpointStore.hasValidChunk(subOut)) {
+                        outFiles.add(subOut)
+                        val lastQ = sub.last()
+                        prevGroup = Triple(lastQ.subjectName, lastQ.chapterName, lastQ.questionType)
+                        startIdx += sub.size
+                        doneQuestions += sub.size
+                        onChunkDone(doneQuestions, questions.size, engineTag)
+                        continue
+                    }
+                    val session = getOrCreateWebView()
+                    val html = withContext(Dispatchers.Default) {
+                        Integrity.buildExportDocumentHtml(
+                            questions = sub,
+                            variant = variant,
+                            title = title,
+                            startIndex = startIdx,
+                            includeHeader = (idx == 0 && subIdx == 0),
+                            initialGroup = prevGroup,
+                            smartPagination = smartPagination
+                        )
+                    }
+                    val subTmp = File(tempDir, "${prefix}_w_${idx}_${subIdx}.pdf.tmp")
+                    val doc = session.renderHtmlToPdfDocument(html)
+                    withContext(Dispatchers.IO) {
+                        try {
+                            FileOutputStream(subTmp).use { fos -> doc.writeTo(fos) }
+                            ExportCheckpointStore.promoteTempFile(subTmp, subOut)
+                        } finally {
+                            doc.close()
+                        }
+                    }
+                    outFiles.add(subOut)
+                    val lastQ = sub.last()
+                    prevGroup = Triple(lastQ.subjectName, lastQ.chapterName, lastQ.questionType)
+                    startIdx += sub.size
+                    doneQuestions += sub.size
+                    onChunkDone(doneQuestions, questions.size, engineTag)
                 }
             }
-            writeJobs.add(job)
-            onChunkDone(idx + 1, htmlList.size)
+            return outFiles
+        } finally {
+            lazyWebView?.close()
         }
-        writeJobs.awaitAll()
     }
 
     private suspend fun mergeChunkFilesToTarget(chunkFiles: List<File>, targetPdf: File) = withContext(Dispatchers.IO) {
+        val tmpTarget = File(targetPdf.parentFile, "${targetPdf.name}.tmp")
         if (chunkFiles.size == 1) {
-            chunkFiles.first().copyTo(targetPdf, overwrite = true)
+            chunkFiles.first().copyTo(tmpTarget, overwrite = true)
+            ExportCheckpointStore.promoteTempFile(tmpTarget, targetPdf)
             return@withContext
         }
         PDFBoxResourceLoader.init(context.applicationContext)
         val merger = PDFMergerUtility()
-        merger.destinationFileName = targetPdf.absolutePath
+        merger.destinationFileName = tmpTarget.absolutePath
         chunkFiles.forEach { merger.addSource(it) }
-        merger.mergeDocuments(MemoryUsageSetting.setupMixed(32L * 1024L * 1024L))
+        merger.mergeDocuments(MemoryUsageSetting.setupTempFileOnly())
+        ExportCheckpointStore.promoteTempFile(tmpTarget, targetPdf)
+    }
+
+    private fun streamFileToZipAndSha256(sourceFile: File, zos: ZipOutputStream): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        DigestInputStream(FileInputStream(sourceFile), digest).use { dis ->
+            while (true) {
+                val n = dis.read(buf)
+                if (n <= 0) break
+                zos.write(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     suspend fun exportMergedPdf(
@@ -597,13 +732,32 @@ class PdfAndZipExporter(private val context: Context) {
         baseName: String,
         smartPagination: Boolean = true,
         onProgress: (String, Float?) -> Unit
+    ): ExportedFileEntry = exportMergedPdfWithEngine(questions, variant, baseName, smartPagination) { msg, frac, _ ->
+        onProgress(msg, frac)
+    }
+
+    suspend fun exportMergedPdfWithEngine(
+        questions: List<QuestionItem>,
+        variant: AnswerVariant,
+        baseName: String,
+        smartPagination: Boolean = true,
+        checkpointFilesDir: File? = null,
+        onProgress: (String, Float?, String?) -> Unit
     ): ExportedFileEntry = withContext(Dispatchers.Default) {
         Integrity.validateQuestions(questions)
-        onProgress("正在准备渲染 ${questions.size} 道题（多线程管道排版）…", 0.28f)
-        val inlined = prefetchAndInlineImages(questions, onProgress)
+        onProgress("正在准备 ${questions.size} 道题（后台双引擎）…", 0.28f, null)
 
-        onProgress("正在并行生成排版文档分片…", 0.46f)
-        val htmlChunks = buildChunkHtmlsInParallel(inlined, variant, baseName, smartPagination)
+        val jobDir = checkpointFilesDir?.let { ExportCheckpointStore.activeJobDir(it).apply { mkdirs() } }
+        val tempDir = if (jobDir != null) {
+            ExportCheckpointStore.chunksDir(jobDir).apply { mkdirs() }
+        } else {
+            File(context.cacheDir, "pdf_chunks_${System.nanoTime()}").apply { mkdirs() }
+        }
+        val imgCacheDir = if (jobDir != null) {
+            ExportCheckpointStore.imgCacheDir(jobDir).apply { mkdirs() }
+        } else {
+            File(tempDir, "img_cache")
+        }
 
         val vTag = when (variant) {
             AnswerVariant.WITH_ANSWERS_RED -> "红标答案"
@@ -614,22 +768,50 @@ class PdfAndZipExporter(private val context: Context) {
         val fileName = "${Integrity.safeArchiveSegment(baseName)}_${vTag}_$ts.pdf"
         val dir = withContext(Dispatchers.IO) { File(context.filesDir, "exports").apply { mkdirs() } }
         val localFile = File(dir, fileName)
-        val tempDir = File(context.cacheDir, "pdf_chunks_${System.nanoTime()}").apply { mkdirs() }
 
-        val session = createWebViewSession()
         try {
-            val chunkFiles = renderHtmlListPipelined(session, htmlChunks, tempDir, "chunk") { done, total ->
-                val frac = 0.47f + 0.46f * done / total.coerceAtLeast(1)
-                onProgress("正在分页制版分片 ($done/$total)…", frac)
+            val existingMeta = checkpointFilesDir?.let { ExportCheckpointStore.loadMeta(it) }
+            val cachedImages = prefetchImagesToDiskCache(questions, imgCacheDir, onProgress)
+            val totalQ = questions.size.coerceAtLeast(1)
+            val chunkFiles = renderQuestionsToChunkFiles(
+                questions = questions,
+                variant = variant,
+                title = baseName,
+                smartPagination = smartPagination,
+                cachedImages = cachedImages,
+                tempDir = tempDir,
+                prefix = "chunk"
+            ) { doneQ, _, engine ->
+                val frac = 0.46f + 0.46f * doneQ / totalQ
+                if (checkpointFilesDir != null && existingMeta != null) {
+                    ExportCheckpointStore.saveMeta(
+                        checkpointFilesDir,
+                        existingMeta.copy(completedQuestions = doneQ, stage = "rendering", updatedAtMs = System.currentTimeMillis())
+                    )
+                }
+                onProgress("[$engine] 已制版 $doneQ/$totalQ 题…", frac, engine)
             }
-            onProgress("正在合成最终 A4 PDF 文档…", 0.94f)
+            onProgress("正在合成最终 A4 PDF 文档…", 0.94f, null)
             mergeChunkFilesToTarget(chunkFiles, localFile)
-        } finally {
-            session.close()
-            withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
+
+            // 合并成功后立即自动释放分片、图片缓存与 HTTP 连接池
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (checkpointFilesDir != null) {
+                    ExportCheckpointStore.clearActiveCheckpoint(checkpointFilesDir)
+                } else {
+                    tempDir.deleteRecursively()
+                }
+                evictIdleConnections()
+            }
+        } catch (e: Throwable) {
+            if (checkpointFilesDir == null) {
+                withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
+            }
+            evictIdleConnections()
+            throw e
         }
 
-        onProgress("正在写入系统 Download/CCTRExport 目录…", 0.98f)
+        onProgress("正在写入系统 Download/CCTRExport 目录…", 0.98f, null)
         withContext(Dispatchers.IO) {
             mirrorToDownloads(fileName, "application/pdf", localFile)
         }
@@ -649,12 +831,39 @@ class PdfAndZipExporter(private val context: Context) {
         baseName: String,
         smartPagination: Boolean = true,
         onProgress: (String, Float?) -> Unit
+    ): ExportedFileEntry = exportCategorizedZipWithEngine(questions, variant, baseName, smartPagination) { msg, frac, _ ->
+        onProgress(msg, frac)
+    }
+
+    suspend fun exportCategorizedZipWithEngine(
+        questions: List<QuestionItem>,
+        variant: AnswerVariant,
+        baseName: String,
+        smartPagination: Boolean = true,
+        checkpointFilesDir: File? = null,
+        onProgress: (String, Float?, String?) -> Unit
     ): ExportedFileEntry = withContext(Dispatchers.Default) {
         Integrity.validateQuestions(questions)
-        onProgress("正在准备分类归档 ${questions.size} 道题…", 0.28f)
-        val inlined = prefetchAndInlineImages(questions, onProgress)
+        onProgress("正在准备分类归档 ${questions.size} 道题…", 0.28f, null)
 
-        val groups = inlined.groupBy { Triple(it.subjectName, it.chapterName, it.questionType) }
+        val jobDir = checkpointFilesDir?.let { ExportCheckpointStore.activeJobDir(it).apply { mkdirs() } }
+        val tempDir = if (jobDir != null) {
+            ExportCheckpointStore.chunksDir(jobDir).apply { mkdirs() }
+        } else {
+            File(context.cacheDir, "zip_chunks_${System.nanoTime()}").apply { mkdirs() }
+        }
+        val groupsDir = if (jobDir != null) {
+            ExportCheckpointStore.groupsDir(jobDir).apply { mkdirs() }
+        } else {
+            File(tempDir, "groups").apply { mkdirs() }
+        }
+        val imgCacheDir = if (jobDir != null) {
+            ExportCheckpointStore.imgCacheDir(jobDir).apply { mkdirs() }
+        } else {
+            File(tempDir, "img_cache")
+        }
+
+        val groups = questions.groupBy { Triple(it.subjectName, it.chapterName, it.questionType) }
         val usedPaths = HashSet<String>()
         val groupEntries = groups.entries.toList()
         val relPaths = ArrayList<String>(groupEntries.size)
@@ -671,21 +880,6 @@ class PdfAndZipExporter(private val context: Context) {
             relPaths.add(relPath)
         }
 
-        onProgress("正在并行生成 ${groupEntries.size} 个分类排版 HTML…", 0.46f)
-        val groupHtmlLists = coroutineScope {
-            groupEntries.map { (key, items) ->
-                async(Dispatchers.Default) {
-                    buildChunkHtmlsInParallel(
-                        questions = items,
-                        variant = variant,
-                        title = "${key.first} / ${key.second} / ${key.third}",
-                        smartPagination = smartPagination
-                    )
-                }
-            }.awaitAll()
-        }
-        val totalChunks = groupHtmlLists.sumOf { it.size }.coerceAtLeast(1)
-
         val vTag = when (variant) {
             AnswerVariant.WITH_ANSWERS_RED -> "红标答案"
             AnswerVariant.WITH_ANSWERS_PLAIN -> "普通答案"
@@ -695,38 +889,83 @@ class PdfAndZipExporter(private val context: Context) {
         val fileName = "${Integrity.safeArchiveSegment(baseName)}_${vTag}_$ts.zip"
         val dir = withContext(Dispatchers.IO) { File(context.filesDir, "exports").apply { mkdirs() } }
         val localZip = File(dir, fileName)
-        val tempDir = File(context.cacheDir, "zip_chunks_${System.nanoTime()}").apply { mkdirs() }
+        val tmpZip = File(dir, "${fileName}.tmp")
         val manifestGroups = JSONArray()
 
-        val session = createWebViewSession()
-        var renderedSoFar = 0
         try {
-            val renderedGroupChunkFiles = ArrayList<List<File>>(groupEntries.size)
+            val existingMeta = checkpointFilesDir?.let { ExportCheckpointStore.loadMeta(it) }
+            val cachedImages = prefetchImagesToDiskCache(questions, imgCacheDir, onProgress)
+            val totalQ = questions.size.coerceAtLeast(1)
+            var doneQuestions = 0
+
+            // 第 1 阶段：逐组渲染并落盘合并分组 PDF（每组完成后即可断点复用并释放零碎 chunk）
+            val preparedGroupPdfs = ArrayList<File>(groupEntries.size)
             for (gIdx in groupEntries.indices) {
-                val (key, _) = groupEntries[gIdx]
-                val htmlList = groupHtmlLists[gIdx]
-                val chunkFiles = renderHtmlListPipelined(session, htmlList, tempDir, "grp_${gIdx}") { _, _ ->
-                    renderedSoFar++
-                    val frac = 0.47f + 0.40f * renderedSoFar / totalChunks
-                    onProgress("正在制版分类 (${gIdx + 1}/${groupEntries.size})：${key.second} / ${key.third}", frac)
+                currentCoroutineContext().ensureActive()
+                val (key, items) = groupEntries[gIdx]
+                val groupTitle = "${key.first} / ${key.second} / ${key.third}"
+                val groupPdf = File(groupsDir, "grp_${gIdx}.pdf")
+                val cachedSha = ExportCheckpointStore.loadGroupSha(groupsDir, gIdx)
+
+                if (cachedSha != null && ExportCheckpointStore.hasValidChunk(groupPdf)) {
+                    doneQuestions += items.size
+                    val frac = 0.46f + 0.40f * doneQuestions / totalQ
+                    onProgress("[断点恢复] 复用分组 (${gIdx + 1}/${groupEntries.size})：${key.second} / ${key.third}", frac, "断点续跑")
+                    preparedGroupPdfs.add(groupPdf)
+                    continue
                 }
-                renderedGroupChunkFiles.add(chunkFiles)
+
+                val baseDone = doneQuestions
+                val chunkFiles = renderQuestionsToChunkFiles(
+                    questions = items,
+                    variant = variant,
+                    title = groupTitle,
+                    smartPagination = smartPagination,
+                    cachedImages = cachedImages,
+                    tempDir = tempDir,
+                    prefix = "grp_$gIdx"
+                ) { qInGroup, _, engine ->
+                    val frac = 0.46f + 0.40f * (baseDone + qInGroup) / totalQ
+                    onProgress("[$engine] 分类 (${gIdx + 1}/${groupEntries.size})：${key.second} / ${key.third}", frac, engine)
+                }
+                doneQuestions += items.size
+
+                mergeChunkFilesToTarget(chunkFiles, groupPdf)
+                chunkFiles.forEach { runCatching { it.delete() } }
+
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buf = ByteArray(64 * 1024)
+                FileInputStream(groupPdf).use { fis ->
+                    while (true) {
+                        val n = fis.read(buf)
+                        if (n <= 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                val sha = digest.digest().joinToString("") { "%02x".format(it) }
+                ExportCheckpointStore.saveGroupSha(groupsDir, gIdx, sha)
+                if (checkpointFilesDir != null && existingMeta != null) {
+                    ExportCheckpointStore.saveMeta(
+                        checkpointFilesDir,
+                        existingMeta.copy(completedQuestions = doneQuestions, stage = "grouping", updatedAtMs = System.currentTimeMillis())
+                    )
+                }
+                preparedGroupPdfs.add(groupPdf)
             }
 
-            onProgress("正在校验 SHA-256 并快速写入 ZIP 归档…", 0.90f)
+            // 第 2 阶段：流式写入 ZIP 归档（零整包堆占用）
+            onProgress("正在流式打包 ZIP 归档并校验 SHA-256…", 0.90f, null)
             withContext(Dispatchers.IO) {
-                ZipOutputStream(FileOutputStream(localZip)).use { zos ->
+                ZipOutputStream(FileOutputStream(tmpZip)).use { zos ->
                     zos.setLevel(Deflater.BEST_SPEED)
                     for (gIdx in groupEntries.indices) {
+                        currentCoroutineContext().ensureActive()
                         val (key, items) = groupEntries[gIdx]
                         val relPath = relPaths[gIdx]
-                        val mergedPdf = File(tempDir, "merged_$gIdx.pdf")
-                        mergeChunkFilesToTarget(renderedGroupChunkFiles[gIdx], mergedPdf)
-                        val pdfBytes = mergedPdf.readBytes()
+                        val groupPdf = preparedGroupPdfs[gIdx]
                         zos.putNextEntry(ZipEntry(relPath))
-                        zos.write(pdfBytes)
+                        val shaHex = streamFileToZipAndSha256(groupPdf, zos)
                         zos.closeEntry()
-
                         manifestGroups.put(
                             JSONObject().apply {
                                 put("subject", key.first)
@@ -735,10 +974,11 @@ class PdfAndZipExporter(private val context: Context) {
                                 put("path", relPath)
                                 put("count", items.size)
                                 put("questionIds", JSONArray(items.map { it.id }))
-                                put("sha256", Integrity.sha256Hex(pdfBytes))
+                                put("sha256", shaHex)
                             }
                         )
                     }
+
                     val manifest = JSONObject().apply {
                         put("version", 1)
                         put("variant", variant.key)
@@ -749,13 +989,28 @@ class PdfAndZipExporter(private val context: Context) {
                     zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
                 }
+                ExportCheckpointStore.promoteTempFile(tmpZip, localZip)
             }
-        } finally {
-            session.close()
-            withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
+
+            // 全部打包完成后立即清除断点与缓存、释放连接池
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (checkpointFilesDir != null) {
+                    ExportCheckpointStore.clearActiveCheckpoint(checkpointFilesDir)
+                } else {
+                    tempDir.deleteRecursively()
+                }
+                evictIdleConnections()
+            }
+        } catch (e: Throwable) {
+            runCatching { tmpZip.delete() }
+            if (checkpointFilesDir == null) {
+                withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
+            }
+            evictIdleConnections()
+            throw e
         }
 
-        onProgress("正在写入系统 Download/CCTRExport 目录…", 0.98f)
+        onProgress("正在写入系统 Download/CCTRExport 目录…", 0.98f, null)
         withContext(Dispatchers.IO) {
             mirrorToDownloads(fileName, "application/zip", localZip)
         }
@@ -850,19 +1105,21 @@ class PdfAndZipExporter(private val context: Context) {
         val fileName = "${Integrity.safeArchiveSegment(baseName)}_考点融合讲义_$ts.pdf"
         val dir = withContext(Dispatchers.IO) { File(context.filesDir, "exports").apply { mkdirs() } }
         val localFile = File(dir, fileName)
-        val tempDir = File(context.cacheDir, "ai_pdf_${System.nanoTime()}").apply { mkdirs() }
 
-        onProgress("正在启动 A4 排版引擎渲染融合讲义…", 0.35f)
-        val session = createWebViewSession()
+        onProgress("正在启动轻量 A4 排版引擎渲染融合讲义…", 0.35f)
+        val session = createWebViewSession(emptyMap())
         try {
-            val chunkFiles = renderHtmlListPipelined(session, listOf(html), tempDir, "fused") { done, total ->
-                onProgress("正在分页渲染讲义 ($done/$total)…", 0.72f)
+            val doc = session.renderHtmlToPdfDocument(html)
+            onProgress("正在写入融合 A4 PDF…", 0.90f)
+            withContext(Dispatchers.IO) {
+                try {
+                    FileOutputStream(localFile).use { fos -> doc.writeTo(fos) }
+                } finally {
+                    doc.close()
+                }
             }
-            onProgress("正在合成 A4 融合 PDF…", 0.90f)
-            mergeChunkFilesToTarget(chunkFiles, localFile)
         } finally {
             session.close()
-            withContext(NonCancellable + Dispatchers.IO) { tempDir.deleteRecursively() }
         }
         withContext(Dispatchers.IO) {
             mirrorToDownloads(fileName, "application/pdf", localFile)

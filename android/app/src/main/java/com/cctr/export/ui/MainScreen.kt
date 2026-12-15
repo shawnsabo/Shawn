@@ -1,7 +1,11 @@
 package com.cctr.export.ui
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -56,11 +60,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,8 +84,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import com.cctr.export.R
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -136,10 +146,15 @@ fun MainScreen(vm: MainViewModel) {
         )
     }
 
-    BackHandler(enabled = state.browserVisible || (state.activeTab == 0 && state.wizardStep > 1)) {
+    val rootCtx = LocalContext.current
+    BackHandler(enabled = state.browserVisible || (state.activeTab == 0 && state.wizardStep > 1) || state.exporting || state.aiBusy) {
         when {
             state.browserVisible -> vm.closePlatformBrowser()
             state.activeTab == 0 && state.wizardStep > 1 -> vm.setWizardStep(state.wizardStep - 1)
+            state.exporting || state.aiBusy -> {
+                (rootCtx as? Activity)?.moveTaskToBack(true)
+                Toast.makeText(rootCtx, "已切入后台静默导出，可在通知栏查看进度", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -214,11 +229,83 @@ fun MainScreen(vm: MainViewModel) {
 
 @Composable
 private fun MainStageBody(vm: MainViewModel, state: MainUiState, isTablet: Boolean, isExpanded: Boolean) {
-    when (state.activeTab) {
-        0 -> WorkspaceStage(vm, state, isTablet = isTablet, isExpanded = isExpanded)
-        1 -> AiStudioStage(vm, state, isTablet = isTablet)
-        2 -> AuditLogsStage(vm, state, isTablet = isTablet)
-        else -> ArchiveFilesStage(state, isTablet = isTablet)
+    Column(modifier = Modifier.fillMaxSize()) {
+        CheckpointResumeBanner(vm, state, isTablet = isTablet)
+        Box(
+            contentAlignment = Alignment.TopCenter,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            when (state.activeTab) {
+                0 -> WorkspaceStage(vm, state, isTablet = isTablet, isExpanded = isExpanded)
+                1 -> AiStudioStage(vm, state, isTablet = isTablet)
+                2 -> AuditLogsStage(vm, state, isTablet = isTablet)
+                else -> ArchiveFilesStage(state, isTablet = isTablet)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckpointResumeBanner(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
+    val cp = state.pendingCheckpoint
+    if (cp == null || state.exporting) return
+    val context = LocalContext.current
+    var askedNotifPerm by rememberSaveable { mutableStateOf(false) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        vm.resumePendingExport()
+    }
+
+    Box(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = if (isTablet) 24.dp else 14.dp)
+            .padding(top = 10.dp)
+    ) {
+        Surface(
+            color = CctrColors.StatusOkSoft,
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, CctrColors.StatusOk.copy(alpha = 0.35f)),
+            modifier = Modifier.widthIn(max = 980.dp).fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "检测到上次中断的导出断点：${cp.baseName}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CctrColors.StatusOk
+                )
+                Text(
+                    "已本地保存 ${cp.totalQuestions} 题与 ${cp.completedQuestions}/${cp.totalQuestions} 题已渲染分片，无需重登或重抓，可直接断点续跑。",
+                    fontSize = 11.5.sp,
+                    color = CctrColors.InkSecondary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AtelierPrimaryButton(
+                        text = "继续断点导出",
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !askedNotifPerm &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                askedNotifPerm = true
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                vm.resumePendingExport()
+                            }
+                        },
+                        modifier = Modifier.weight(1.4f)
+                    )
+                    AtelierGhostButton(
+                        text = "清理断点",
+                        onClick = { vm.discardPendingExport() },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -278,7 +365,7 @@ private fun AtelierTabletRail(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text("知卷 · AI 备考工坊", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = CctrColors.InkPrimary, maxLines = 1)
-                    Text("ZHIJUAN STUDIO · V6.0", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
+                    Text("ZHIJUAN STUDIO · V6.0.1", fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkMuted)
                 }
                 Text(
                     text = if (state.darkMode) "☀" else "☾",
@@ -1588,7 +1675,28 @@ private fun ExportStatusBanner(vm: MainViewModel, state: MainUiState) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("正在多线程制版与校验…", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("正在后台静默制版…", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.InkPrimary)
+                            if (state.exportEngineLabel.isNotBlank()) {
+                                Surface(
+                                    color = CctrColors.StatusOkSoft,
+                                    shape = RoundedCornerShape(4.dp),
+                                    border = BorderStroke(1.dp, CctrColors.StatusOk.copy(alpha = 0.25f))
+                                ) {
+                                    Text(
+                                        state.exportEngineLabel,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = CctrColors.StatusOk,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         if (targetProg != null) {
                             Text(
                                 "${(targetProg * 100f).roundToInt()}%",
@@ -1619,6 +1727,22 @@ private fun ExportStatusBanner(vm: MainViewModel, state: MainUiState) {
                         )
                     }
                     Text(state.exportProgressText, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = CctrColors.InkSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "支持切出应用/锁屏静默运行，进度同步通知栏",
+                            fontSize = 10.5.sp,
+                            color = CctrColors.InkMuted,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AtelierGhostButton(
+                            text = "取消导出",
+                            onClick = { vm.cancelExport() }
+                        )
+                    }
                 }
                 err != null -> {
                     Text("导出失败：$err", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = CctrColors.AccentSeal)
@@ -1759,11 +1883,29 @@ private fun ExportParamsPanel(vm: MainViewModel, state: MainUiState) {
                 Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CctrColors.BorderHairline))
             }
 
+            val context = LocalContext.current
+            var askedNotifPerm by rememberSaveable { mutableStateOf(false) }
+            val notifPermLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { _ ->
+                vm.startExport()
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AtelierGhostButton(text = "重选练习", onClick = { vm.setWizardStep(2) }, modifier = Modifier.weight(1f))
                 AtelierPrimaryButton(
-                    text = if (state.exporting) "制版中…" else "开始生成并校验",
-                    onClick = { vm.startExport() },
+                    text = if (state.exporting) "静默制版中…" else "开始生成并校验",
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !askedNotifPerm &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            askedNotifPerm = true
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            vm.startExport()
+                        }
+                    },
                     enabled = !state.exporting,
                     loading = state.exporting,
                     modifier = Modifier.weight(1.8f)
@@ -2071,6 +2213,26 @@ private fun decodeJsResult(raw: String?): String {
 @Composable
 private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, webViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    wv.onPause()
+                    wv.pauseTimers()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     BackHandler {
         val wv = webViewRef
@@ -2208,6 +2370,10 @@ private fun PlatformCaptureBrowserOverlay(vm: MainViewModel, state: MainUiState)
             onRelease = { wv ->
                 wv.handler?.removeCallbacksAndMessages(null)
                 wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                wv.clearCache(false)
+                wv.removeAllViews()
                 wv.destroy()
             }
         )

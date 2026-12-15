@@ -67,6 +67,10 @@ class CctrApiClient {
     var authKey: String = ""
         private set
 
+    fun evictIdleConnections() {
+        runCatching { http.connectionPool.evictAll() }
+    }
+
     fun fetchCaptcha(): ByteArray {
         val req = Request.Builder()
             .url("$BASE_URL?act=seccode&op=makecode&t=${System.currentTimeMillis()}")

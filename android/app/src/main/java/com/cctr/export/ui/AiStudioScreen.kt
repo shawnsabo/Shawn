@@ -1,9 +1,12 @@
 package com.cctr.export.ui
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,7 +41,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -669,17 +674,39 @@ fun AiStudioStage(vm: MainViewModel, state: MainUiState, isTablet: Boolean) {
                             }
                         }
                     }
+                    var pendingAiKind by rememberSaveable { mutableStateOf<String?>(null) }
+                    var askedAiNotifPerm by rememberSaveable { mutableStateOf(false) }
+                    val aiNotifPermLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { _ ->
+                        val k = pendingAiKind
+                        pendingAiKind = null
+                        if (k != null) vm.exportAiBundle(k)
+                    }
+                    val exportAiBundle: (String) -> Unit = { kind ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !askedAiNotifPerm &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            askedAiNotifPerm = true
+                            pendingAiKind = kind
+                            aiNotifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            vm.exportAiBundle(kind)
+                        }
+                    }
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        AiActionChip("📄 导出融合 A4 PDF", primary = true) { vm.exportAiBundle("pdf") }
-                        AiActionChip("📝 导出可编辑 Word (.docx)") { vm.exportAiBundle("docx") }
-                        AiActionChip("📊 导出双表 Excel (.xlsx)") { vm.exportAiBundle("xlsx") }
-                        AiActionChip("🗂 导出 Anki 记忆卡 (.tsv)") { vm.exportAiBundle("tsv") }
-                        AiActionChip("🌐 导出离线交互刷题网页 (.html)") { vm.exportAiBundle("html") }
-                        AiActionChip("📓 导出 Markdown (.md)") { vm.exportAiBundle("md") }
-                        AiActionChip("🧩 导出知识图谱 (.json)") { vm.exportAiBundle("json") }
+                        AiActionChip("📄 导出融合 A4 PDF", primary = true) { exportAiBundle("pdf") }
+                        AiActionChip("📝 导出可编辑 Word (.docx)") { exportAiBundle("docx") }
+                        AiActionChip("📊 导出双表 Excel (.xlsx)") { exportAiBundle("xlsx") }
+                        AiActionChip("🗂 导出 Anki 记忆卡 (.tsv)") { exportAiBundle("tsv") }
+                        AiActionChip("🌐 导出离线交互刷题网页 (.html)") { exportAiBundle("html") }
+                        AiActionChip("📓 导出 Markdown (.md)") { exportAiBundle("md") }
+                        AiActionChip("🧩 导出知识图谱 (.json)") { exportAiBundle("json") }
                     }
                 }
             }

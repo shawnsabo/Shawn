@@ -6,28 +6,53 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import org.json.JSONArray
 import java.nio.FloatBuffer
 import kotlin.math.max
 
 /**
  * 端侧离线图形验证码 OCR（与桌面端 ddddocr common_old.onnx 完全一致的推理与 CTC 解码）。
+ * 支持 Android 10+ NNAPI NPU/GPU 硬件加速，不支持时无缝回退至 2 线程 CPU 推理。
  */
 class CaptchaOcr(context: Context) : AutoCloseable {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val session: OrtSession
     private val charset: List<String>
+    val acceleratorName: String
 
     init {
         val modelBytes = context.assets.open("common_old.onnx").use { it.readBytes() }
-        val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(2)
+        var createdSession: OrtSession? = null
+        var accel = "CPU"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val nnOpts = OrtSession.SessionOptions()
+            try {
+                nnOpts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                nnOpts.setIntraOpNumThreads(2)
+                nnOpts.addNnapi()
+                createdSession = env.createSession(modelBytes, nnOpts)
+                accel = "NNAPI 硬件加速"
+            } catch (_: Throwable) {
+                createdSession = null
+            } finally {
+                runCatching { nnOpts.close() }
+            }
         }
-        try {
-            session = env.createSession(modelBytes, opts)
-        } finally {
-            opts.close()
+        if (createdSession == null) {
+            val cpuOpts = OrtSession.SessionOptions().apply {
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setIntraOpNumThreads(2)
+            }
+            try {
+                createdSession = env.createSession(modelBytes, cpuOpts)
+                accel = "CPU (2线程)"
+            } finally {
+                runCatching { cpuOpts.close() }
+            }
         }
+        session = createdSession!!
+        acceleratorName = accel
         val charsetJson = context.assets.open("ddddocr_charset.json").bufferedReader().use { it.readText() }
         val arr = JSONArray(charsetJson)
         charset = List(arr.length()) { i -> arr.optString(i, "") }

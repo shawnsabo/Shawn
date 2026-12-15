@@ -115,6 +115,10 @@ object AiKnowledgeEngine {
             .build()
     }
 
+    fun evictIdleConnections() {
+        runCatching { HTTP_CLIENT.connectionPool.evictAll() }
+    }
+
     // ── 1. Math & LaTeX Normalization + Clause Deduplication ───────────────────
 
     fun prettifyMathText(raw: String): String {
